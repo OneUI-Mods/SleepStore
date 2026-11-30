@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Parcel
 import android.os.Process
@@ -17,6 +18,7 @@ import java.lang.Boolean as JavaBoolean
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.nio.charset.StandardCharsets
 import java.util.ArrayList
 import java.util.HashSet
@@ -110,22 +112,8 @@ class StoreHook : XposedModule() {
         try {
             val globals = ModernHook.findClass("android.app.AppGlobals", null)
             remote = StoreHook.invoke(globals!!.getDeclaredMethod("getPackageManager"), null)
-            rawState =
-                remote!!
-                    .javaClass
-                    .getMethod(
-                        "getApplicationEnabledSetting",
-                        String::class.java,
-                        Int::class.javaPrimitiveType,
-                    )
-            rawAuto =
-                remote!!
-                    .javaClass
-                    .getMethod(
-                        "isPackageAutoDisabled",
-                        String::class.java,
-                        Int::class.javaPrimitiveType,
-                    )
+            rawState = stateRead("getApplicationEnabledSetting", Int::class.javaPrimitiveType!!)
+            rawAuto = stateRead("isPackageAutoDisabled", Boolean::class.javaPrimitiveType!!)
             install(ModernHook.findClass("android.app.ApplicationPackageManager", null))
             install(remote!!.javaClass)
             installSessionStatePreservation(pkg)
@@ -230,32 +218,6 @@ class StoreHook : XposedModule() {
                     ModernHook.hookMethod(
                         method,
                         object : ModernHook.Callback() {
-                            @Throws(Throwable::class)
-                            override fun beforeHookedMethod(p: ModernHook.Param) {
-                                if (StoreHook.RAW.get()) return
-                                val index: Int = if (name.startsWith("getInstalled")) 0 else 1
-                                if (index >= p.args.size) return
-                                val flags: Any? = p.args[index]
-                                if (flags is Int) p.args[index] = flags as Int or 0x8000
-                                else if (flags is Long) p.args[index] = flags as Long or 0x8000L
-                                else if (
-                                    flags != null &&
-                                        flags.javaClass
-                                            .getName()
-                                            .startsWith("android.content.pm.PackageManager$")
-                                ) {
-                                    val value =
-                                        (StoreHook.call(flags, "getValue") as Number).toLong()
-                                    p.args[index] =
-                                        StoreHook.callStatic(
-                                            flags.javaClass,
-                                            "of",
-                                            arrayOf<Class<*>?>(Long::class.javaPrimitiveType),
-                                            value or 0x8000L,
-                                        )
-                                }
-                            }
-
                             override fun afterHookedMethod(p: ModernHook.Param) {
                                 if (StoreHook.RAW.get() || p.hasThrowable()) return
                                 try {
@@ -326,6 +288,11 @@ class StoreHook : XposedModule() {
         }
     }
 
+    private fun stateRead(name: String, result: Class<*>): Method =
+        requireNotNull(remote).javaClass
+            .getMethod(name, String::class.java, Int::class.javaPrimitiveType)
+            .also { check(!Modifier.isStatic(it.modifiers) && it.returnType == result) }
+
     @Throws(Exception::class)
     private fun raw(method: Method, pkg: String?, user: Int): Any? {
         val previous = StoreHook.RAW.get()
@@ -339,9 +306,11 @@ class StoreHook : XposedModule() {
 
     private fun deep(pkg: String?, user: Int): Boolean {
         try {
+            val state = raw(rawState!!, pkg, user) as Int
             return Eligibility.isDeepSleeping(
-                raw(rawState!!, pkg, user) as Int,
-                raw(rawAuto!!, pkg, user) as Boolean,
+                state,
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED &&
+                    raw(rawAuto!!, pkg, user) as Boolean,
             )
         } catch (ignored: Throwable) {
             return false
@@ -389,12 +358,16 @@ class StoreHook : XposedModule() {
             }
             return if (changed) copy else value
         }
-        if (value != null && value.javaClass.getName() == "android.content.pm.ParceledListSlice") {
-            val list = StoreHook.call(value, "getList")
+        if (value != null && value.javaClass.name in PACKAGE_LIST_TYPES) {
+            // Android 17 also uses a typed PackageInfoList subclass at the Binder boundary.
+            val type = value.javaClass
+            val getList = type.getMethod("getList")
+            if (Modifier.isStatic(getList.modifiers) || getList.returnType != List::class.java) return value
+            val list = StoreHook.invoke(getList, value)
             val next = adapt(list)
             if (next !== list) {
-                val constructor = value.javaClass.getDeclaredConstructor(MutableList::class.java)
-                constructor.setAccessible(true)
+                val constructor = type.getDeclaredConstructor(List::class.java)
+                constructor.isAccessible = true
                 return constructor.newInstance(next)
             }
         }
@@ -411,17 +384,18 @@ class StoreHook : XposedModule() {
             StoreHook.RAW.set(true)
             var original: MutableList<ApplicationInfo?>?
             try {
-                original = context.getPackageManager().getInstalledApplications(0x8200)
+                original = context.getPackageManager().getInstalledApplications(0)
             } finally {
                 StoreHook.RAW.set(previous)
             }
             for (ai in original) {
                 val user: Int = ai!!.uid / 100000
                 val state: Int = raw(rawState!!, ai!!.packageName, user) as Int
-                val auto: Boolean = raw(rawAuto!!, ai!!.packageName, user) as Boolean
+                val auto = state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED &&
+                    raw(rawAuto!!, ai!!.packageName, user) as Boolean
                 val visible =
                     context.getPackageManager().getApplicationEnabledSetting(ai!!.packageName)
-                val read = context.getPackageManager().getApplicationInfo(ai!!.packageName, 0x8200)
+                val read = context.getPackageManager().getApplicationInfo(ai!!.packageName, 0)
                 if (Eligibility.isDeepSleeping(state, auto)) {
                     deepCount++
                     if (visible != 0 || !read.enabled) failed++
@@ -458,6 +432,10 @@ class StoreHook : XposedModule() {
     }
 
     companion object {
+        private val PACKAGE_LIST_TYPES = setOf(
+            "android.content.pm.ParceledListSlice",
+            "android.content.pm.PackageInfoList",
+        )
         private val RAW: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
         private val READS: MutableSet<String?>? =
             java.util.Set.of<String?>(
@@ -500,23 +478,6 @@ class StoreHook : XposedModule() {
                 if (cause is Error) throw cause as Error
                 throw e
             }
-        }
-
-        @JvmStatic
-        @Throws(Exception::class)
-        private fun call(receiver: Any, name: String?): Any? {
-            return StoreHook.invoke(receiver.javaClass.getMethod(name), receiver)
-        }
-
-        @JvmStatic
-        @Throws(Exception::class)
-        private fun callStatic(
-            owner: Class<*>,
-            name: String?,
-            types: Array<Class<*>?>,
-            vararg args: Any?,
-        ): Any? {
-            return StoreHook.invoke(owner.getMethod(name, *types), null, *args)
         }
 
         @JvmStatic
