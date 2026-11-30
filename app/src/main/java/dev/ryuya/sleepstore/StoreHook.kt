@@ -97,7 +97,7 @@ class StoreHook : XposedModule() {
         if (StoreHook.EXCLUDED!!.contains(pkg) || "system_server" == process) return false
         // Require the known Android versions and resolve the Samsung methods before installing hooks.
         if (
-            Build.VERSION.SDK_INT !in 36..37 || !"samsung".equals(Build.MANUFACTURER, ignoreCase = true)
+            Build.VERSION.SDK_INT !in 35..37 || !"samsung".equals(Build.MANUFACTURER, ignoreCase = true)
         ) {
             ModernHook.log(
                 ("UNSUPPORTED package=" +

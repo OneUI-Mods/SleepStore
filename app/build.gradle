@@ -9,7 +9,7 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    defaultConfig { applicationId 'dev.ryuya.sleepstore'; minSdk 35; targetSdk 36; versionCode 11; versionName '0.2.9' }
+    defaultConfig { applicationId 'dev.ryuya.sleepstore'; minSdk 35; targetSdk 36; versionCode 12; versionName '0.2.10' }
     signingConfigs {
         release {
             if (localSigning.exists()) {

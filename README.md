@@ -10,7 +10,7 @@ Keep apps in Samsung's **Deep sleeping apps** list and still check for their upd
 
 | Requirement | Details |
 | --- | --- |
-| Device | Samsung Galaxy on Android 16 or 17 with Samsung's auto-disable API |
+| Device | Samsung Galaxy on Android 15, 16, or 17 with Samsung's auto-disable API |
 | Framework | Xposed API 102, such as Vector |
 | Verified stores | Google Play Store and Galaxy Store on a Galaxy S26 Ultra |
 | Other stores | You can also select stores and updaters such as Aurora Store or Obtainium. |
