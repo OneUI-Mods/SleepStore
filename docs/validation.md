@@ -23,7 +23,7 @@ The upgrade from 0.2.5 to 0.2.6 hot-reloaded both Google Play Store and Galaxy S
 - Hosts checked: Google Play Store `53.5.48-34 [0] [PR] 995634172` and Galaxy Store `4.6.11.4`
 - APK: release-signed SleepStore 0.2.0, version code 2
 
-The release APK was installed over 0.1.0 with its existing signing key. Vector loaded `dev.ryuya.sleepstore.StoreHook` through the modern entry point in both `com.android.vending` and `com.android.vending:background`. Each process reported `MODULE_LOADED api=102`, installed 28 PackageManager method hooks, and completed the read-only startup diagnostic.
+The release APK was installed over 0.1.0 with its existing signing key. Vector loaded `net.ryuya_dev.sleepstore.StoreHook` through the modern entry point in both `com.android.vending` and `com.android.vending:background`. Each process reported `MODULE_LOADED api=102`, installed 28 PackageManager method hooks, and completed the read-only startup diagnostic.
 
 The main Play Store process reported 216 confirmed deep-sleeping packages visible, 6 other disabled packages preserved, and 0 diagnostic failures. The background process reported the same result. Galaxy Store also loaded API 102, installed 28 hooks, and reported the same zero-failure diagnostic. The SleepStore UI framework indicator was active. No fatal exception occurred during these checks.
 

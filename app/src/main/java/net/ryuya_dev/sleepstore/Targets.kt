@@ -1,4 +1,4 @@
-package dev.ryuya.sleepstore
+package net.ryuya_dev.sleepstore
 
 import android.content.Context
 import android.content.pm.PackageManager.NameNotFoundException

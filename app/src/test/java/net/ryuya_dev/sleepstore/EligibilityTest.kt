@@ -1,4 +1,4 @@
-package dev.ryuya.sleepstore
+package net.ryuya_dev.sleepstore
 
 import org.junit.Assert.*
 import org.junit.Test

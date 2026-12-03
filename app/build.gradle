@@ -5,11 +5,11 @@ def localSigning = rootProject.file('signing.properties')
 def keys = new Properties()
 if (localSigning.exists()) localSigning.withInputStream { keys.load(it) }
 android {
-    namespace 'dev.ryuya.sleepstore'
+    namespace 'net.ryuya_dev.sleepstore'
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    defaultConfig { applicationId 'dev.ryuya.sleepstore'; minSdk 35; targetSdk 36; versionCode 12; versionName '0.2.10' }
+    defaultConfig { applicationId 'net.ryuya_dev.sleepstore'; minSdk 35; targetSdk 36; versionCode 13; versionName '0.2.11' }
     signingConfigs {
         release {
             if (localSigning.exists()) {

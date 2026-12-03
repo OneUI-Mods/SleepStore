@@ -1,4 +1,4 @@
-package dev.ryuya.sleepstore
+package net.ryuya_dev.sleepstore
 
 internal object DeepSleepRepairPolicy {
     val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+")

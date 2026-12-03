@@ -17,7 +17,7 @@ def main():
     ) + "    </queries>"
     manifest.write_text(source[:start] + queries + source[end:])
     (ROOT / "app/src/main/resources/META-INF/xposed/scope.list").write_text(
-        "\n".join(packages + ["dev.ryuya.sleepstore"]) + "\n"
+        "\n".join(packages + ["net.ryuya_dev.sleepstore"]) + "\n"
     )
     arrays = ",\n".join(
         "        arrayOf(" + ", ".join(json.dumps(p) for p in entry["packages"]) + ")"
@@ -25,7 +25,7 @@ def main():
     )
     labels = ",\n".join("        R.string." + entry["label"] for entry in entries)
     template = (ROOT / "tools/targets.kt.template").read_text()
-    (ROOT / "app/src/main/java/dev/ryuya/sleepstore/Targets.kt").write_text(
+    (ROOT / "app/src/main/java/net/ryuya_dev/sleepstore/Targets.kt").write_text(
         template.replace("@PACKAGES@", arrays).replace("@LABELS@", labels)
     )
 

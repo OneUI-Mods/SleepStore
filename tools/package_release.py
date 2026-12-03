@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CERTIFICATE = "9d1f5a2cea5340c434682221e355cbfc92f8a97cdf6994f782ff6d96660a90b6"
-PACKAGE = "dev.ryuya.sleepstore"
+PACKAGE = "net.ryuya_dev.sleepstore"
 
 
 def run(*args, capture=False):

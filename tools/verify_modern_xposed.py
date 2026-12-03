@@ -30,7 +30,7 @@ for path in sources:
 
 metadata = root / "app/src/main/resources/META-INF/xposed"
 entry = (metadata / "java_init.list").read_text().strip()
-if entry != "dev.ryuya.sleepstore.StoreHook":
+if entry != "net.ryuya_dev.sleepstore.StoreHook":
     raise SystemExit(f"Unexpected modern entry point: {entry!r}")
 actual = {}
 for line in (metadata / "module.prop").read_text().splitlines():

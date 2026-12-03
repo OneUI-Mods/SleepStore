@@ -1,4 +1,4 @@
-package dev.ryuya.sleepstore
+package net.ryuya_dev.sleepstore
 
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
