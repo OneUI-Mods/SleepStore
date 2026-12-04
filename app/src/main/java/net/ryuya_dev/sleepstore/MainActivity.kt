@@ -407,27 +407,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun licenses() {
-        var full = getString(R.string.license_text)
-        try {
-            getAssets().open("LICENSES.txt").use { `in` ->
-                full += "\n\n" + String(`in`.readAllBytes(), StandardCharsets.UTF_8)
-            }
-        } catch (ignored: IOException) {}
-        val text = TextView(this)
-        text.setText(full)
-        text.setTextSize(15f)
-        text.setLineSpacing(dp(4).toFloat(), 1f)
-        text.setTextIsSelectable(true)
-        text.setPadding(dp(24), dp(16), dp(24), dp(16))
-        val scroll = ScrollView(this)
-        scroll.addView(text)
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.licenses)
-            .setView(scroll)
-            .setPositiveButton(R.string.close, null)
-            .show()
-    }
+    private fun licenses() = LicenseDocuments.show(this)
 
     private fun dp(n: Int): Int {
         return Math.round(n * getResources().getDisplayMetrics().density)
