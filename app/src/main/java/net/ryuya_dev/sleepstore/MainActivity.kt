@@ -416,7 +416,8 @@ class MainActivity : AppCompatActivity() {
         } catch (ignored: IOException) {}
         val text = TextView(this)
         text.setText(full)
-        text.setTextSize(14f)
+        text.setTextSize(15f)
+        text.setLineSpacing(dp(4).toFloat(), 1f)
         text.setTextIsSelectable(true)
         text.setPadding(dp(24), dp(16), dp(24), dp(16))
         val scroll = ScrollView(this)
