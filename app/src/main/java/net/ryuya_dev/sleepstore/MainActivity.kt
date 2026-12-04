@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
             val repair = card()
             text(repair, getString(R.string.repair_title), 20, true, 8)
             text(repair, getString(R.string.repair_description), 16, false, 8)
-            button(repair, getString(R.string.repair_scan), Runnable { checkDeepSleep() })
+            button(repair, getString(R.string.repair_scan), Runnable { checkDeepSleep() }, filled = true)
         }
         val integration = card()
         text(integration, getString(R.string.setup_title), 20, true, 8)
@@ -180,9 +180,11 @@ class MainActivity : AppCompatActivity() {
     private fun text(parent: LinearLayout, value: String?, size: Int, title: Boolean, bottom: Int) {
         val text = TextView(this)
         text.setText(value)
+        // Card headers use TitleMedium; emphasized body lines (status) use TitleSmall in primary.
         TextViewCompat.setTextAppearance(
             text,
-            if (title) com.google.android.material.R.style.TextAppearance_Material3_TitleLarge
+            if (title && size >= 20) com.google.android.material.R.style.TextAppearance_Material3_TitleMedium
+            else if (title) com.google.android.material.R.style.TextAppearance_Material3_TitleSmall
             else if (size >= 16)
                 com.google.android.material.R.style.TextAppearance_Material3_BodyLarge
             else com.google.android.material.R.style.TextAppearance_Material3_BodyMedium,
@@ -190,7 +192,10 @@ class MainActivity : AppCompatActivity() {
         text.setTextColor(
             MaterialColors.getColor(
                 this,
-                com.google.android.material.R.attr.colorOnSurface,
+                if (title && size < 20) androidx.appcompat.R.attr.colorPrimary
+                else if (!title && size < 16)
+                    com.google.android.material.R.attr.colorOnSurfaceVariant
+                else com.google.android.material.R.attr.colorOnSurface,
                 javaClass.getName(),
             ),
         )
@@ -199,7 +204,19 @@ class MainActivity : AppCompatActivity() {
         parent.addView(text, p)
     }
 
-    private fun button(parent: LinearLayout, label: String?, action: Runnable) {
+    private fun button(parent: LinearLayout, label: String?, action: Runnable, filled: Boolean = false) {
+        if (filled) {
+            // Primary action: default filled Material 3 button, theme colors.
+            val f = MaterialButton(this)
+            f.setText(label)
+            f.setMinHeight(dp(48))
+            f.setOnClickListener(android.view.View.OnClickListener { v: View? -> action.run() })
+            val fp = LayoutParams(-1, -2)
+            fp.topMargin = dp(4)
+            fp.bottomMargin = dp(8)
+            parent.addView(f, fp)
+            return
+        }
         val b =
             MaterialButton(
                 this,

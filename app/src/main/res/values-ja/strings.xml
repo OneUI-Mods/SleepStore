@@ -15,7 +15,7 @@
 <string name="setup_body">modern Xposed API 102 対応の Vector / LSPosed で SleepStore を有効にし、使用するストア・更新アプリを選択して、それぞれを再起動してください。Runner の操作は不要です。Samsung の自動無効化 API を搭載した Android 16 または 17 が必要です。</string>
 <string name="framework_active">このアプリとフレームワークが接続済み</string>
 <string name="framework_inactive">フレームワークとの接続を未検出</string>
-<string name="framework_hint">この表示は本アプリの接続状態です。各ストアへのフックと更新検出は別途確認が必要です。</string>
+<string name="framework_hint">本アプリの接続状態のみを表示します。各ストアへのフックと更新検出は別途確認してください。</string>
 <string name="play_store">Google Play ストア</string>
 <string name="galaxy_store">Galaxy Store</string>
 <string name="aurora_store">Aurora Store</string>
