@@ -346,7 +346,10 @@ class MainActivity : AppCompatActivity() {
             weight = 1f
         }
         val pill = TextView(this)
-        pill.setText(version)
+        pill.setText(
+            if (version == getString(R.string.not_installed)) version
+            else getString(R.string.version, version ?: "—")
+        )
         TextViewCompat.setTextAppearance(
             pill,
             com.google.android.material.R.style.TextAppearance_Material3_LabelMedium,
