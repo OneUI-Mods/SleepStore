@@ -9,7 +9,7 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    defaultConfig { applicationId 'net.ryuya_dev.sleepstore'; minSdk 35; targetSdk 36; versionCode 18; versionName '0.2.16' }
+    defaultConfig { applicationId 'net.ryuya_dev.sleepstore'; minSdk 35; targetSdk 36; versionCode 19; versionName '0.2.17' }
     signingConfigs {
         release {
             if (localSigning.exists()) {
@@ -20,7 +20,14 @@ android {
             }
         }
     }
-    buildTypes { release { if (localSigning.exists()) signingConfig signingConfigs.release } }
+    buildTypes {
+        release {
+            // 未到達のライブラリコードのみ除去し、Vectorスコープ内プロセスごとのDEX展開メモリを削減する。
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (localSigning.exists()) signingConfig signingConfigs.release
+        }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     buildFeatures { buildConfig true }
     lint { abortOnError true }
