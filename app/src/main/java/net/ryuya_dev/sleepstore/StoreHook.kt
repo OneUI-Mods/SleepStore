@@ -38,6 +38,7 @@ class StoreHook : XposedModule() {
     private var hostLoader: ClassLoader? = null
     private var diagnostic: Thread? = null
     private var retiring = false
+    @Volatile private var packageListTypes: Set<String> = PACKAGE_LIST_TYPES
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         ModernHook.attach(this)
@@ -110,11 +111,18 @@ class StoreHook : XposedModule() {
             return false
         }
         try {
-            val globals = ModernHook.findClass("android.app.AppGlobals", null)
+            DexFeatureCache.configureRemote(
+                runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
+            )
+            val pmDex = SleepStoreDexResolvers.resolvePmVisibility()
+            if (pmDex != null && pmDex.listWrapperClasses.isNotEmpty()) {
+                packageListTypes = pmDex.listWrapperClasses
+            }
+            val globals = ModernHook.findClass(pmDex?.appGlobalsClass ?: "android.app.AppGlobals", null)
             remote = StoreHook.invoke(globals!!.getDeclaredMethod("getPackageManager"), null)
             rawState = stateRead("getApplicationEnabledSetting", Int::class.javaPrimitiveType!!)
             rawAuto = stateRead("isPackageAutoDisabled", Boolean::class.javaPrimitiveType!!)
-            install(ModernHook.findClass("android.app.ApplicationPackageManager", null))
+            install(ModernHook.findClass(pmDex?.appPackageManagerClass ?: "android.app.ApplicationPackageManager", null))
             install(remote!!.javaClass)
             installSessionStatePreservation(pkg)
             ModernHook.log(
@@ -147,7 +155,11 @@ class StoreHook : XposedModule() {
 
     private fun installSessionStatePreservation(hostPackage: String) {
         try {
-            val installer = ModernHook.findClass("android.content.pm.IPackageInstaller\$Stub\$Proxy", null)
+            val dex = SleepStoreDexResolvers.resolveSessionPreservation()
+            val installer = ModernHook.findClass(
+                dex?.installerProxyClass ?: "android.content.pm.IPackageInstaller\$Stub\$Proxy",
+                null,
+            )
             val params = PackageInstaller.SessionParams::class.java
             val packageName = params.getField("appPackageName")
             val persistSetting = params.getField("applicationEnabledSettingPersistent")
@@ -358,7 +370,7 @@ class StoreHook : XposedModule() {
             }
             return if (changed) copy else value
         }
-        if (value != null && value.javaClass.name in PACKAGE_LIST_TYPES) {
+        if (value != null && value.javaClass.name in packageListTypes) {
             // Android 17 also uses a typed PackageInfoList subclass at the Binder boundary.
             val type = value.javaClass
             val getList = type.getMethod("getList")

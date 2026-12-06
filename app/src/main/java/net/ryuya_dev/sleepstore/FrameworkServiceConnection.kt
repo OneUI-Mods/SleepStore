@@ -24,6 +24,10 @@ object FrameworkServiceConnection {
                     // remote metadata reads must not delay the daemon's delivery reply.
                     worker.execute {
                         try {
+                            DexKitProvider.remoteCache = runCatching {
+                                service.getRemotePreferences(DexFeatureCache.REMOTE_GROUP)
+                            }.getOrNull()
+                            DexKitProvider.warmupAll(context.applicationContext)
                             val api = service.apiVersion
                             val framework = service.frameworkName
                             val version = service.frameworkVersionCode

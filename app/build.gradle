@@ -9,7 +9,7 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    defaultConfig { applicationId 'net.ryuya_dev.sleepstore'; minSdk 35; targetSdk 36; versionCode 19; versionName '0.2.17' }
+    defaultConfig { applicationId 'net.ryuya_dev.sleepstore'; minSdk 35; targetSdk 36; versionCode 20; versionName '0.2.18' }
     signingConfigs {
         release {
             if (localSigning.exists()) {
@@ -34,6 +34,7 @@ android {
 }
 dependencies {
     implementation 'io.github.libxposed:service:102.0.0'
+    implementation 'org.luckypray:dexkit:2.3.0'
 
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'com.google.android.material:material:1.14.0'
