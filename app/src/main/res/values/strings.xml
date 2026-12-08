@@ -11,6 +11,11 @@
 <string name="repair_result">Repaired: %1$d\nSkipped after rechecking: %2$d\nFailed: %3$d</string>
 <string name="repair_unavailable">Could not check deep sleep. Check SleepStore’s root permission and try again.</string>
 <string name="protection_body">Only apps selected in Vector / LSPosed see Samsung auto-disabled apps as enabled. Background restrictions and your deep sleep list stay in place. Manually disabled apps keep their original state.</string>
+<string name="crash_guard_title">Crash protection</string>
+<string name="crash_guard_description">If a hooked store app crashes 3 times in a row within 10 minutes, hooks are paused automatically until the module, store app, or OS updates. You can also reset the guard manually here.</string>
+<string name="crash_guard_status">Manual reset count: %1$d</string>
+<string name="crash_guard_reset">Reset crash guard</string>
+<string name="crash_guard_reset_done">Crash guard reset (generation %1$d). Restart affected store apps to re-enable hooks.</string>
 <string name="setup_title">Scope and update apps</string>
 <string name="setup_body">Enable SleepStore in a modern Xposed API 102 framework, select the stores and updaters you use, then restart those apps. No Runner step is needed. Samsung Android 16 or 17 with the auto-disable API is required.</string>
 <string name="framework_active">Framework connected to this app</string>

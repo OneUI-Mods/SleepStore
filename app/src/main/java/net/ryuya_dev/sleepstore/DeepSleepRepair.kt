@@ -8,13 +8,32 @@ import android.os.IBinder
 import android.os.Process
 import android.util.Xml
 import java.io.IOException
+import java.lang.reflect.Modifier
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 
+/** ディープスリープ解除済みアプリの検出・修復ツール（メーカー名縛りなし・SDK とメソッド契約で判定）。 */
 internal object DeepSleepRepair {
     val supported: Boolean
-        get() = Build.VERSION.SDK_INT == 37 && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        get() = isSupported()
+
+    /** SDK 条件（Android 17+）と IPackageManager.isPackageAutoDisabled 契約の一致で動作可否を判定する。 */
+    internal fun isSupported(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        contractCheck: () -> Boolean = ::hasAutoDisableContract,
+    ): Boolean = sdkInt >= 37 && contractCheck()
+
+    /** フレームワークの IPackageManager に自動無効化判定メソッド契約が存在するかを検証する。 */
+    internal fun hasAutoDisableContract(loader: ClassLoader? = null): Boolean = runCatching {
+        val contract = Class.forName("android.content.pm.IPackageManager", false, loader)
+        val method = contract.getMethod(
+            "isPackageAutoDisabled",
+            String::class.java,
+            Int::class.javaPrimitiveType,
+        )
+        !Modifier.isStatic(method.modifiers) && method.returnType == Boolean::class.javaPrimitiveType
+    }.getOrDefault(false)
 
     fun run(context: Context, packages: List<String>? = null): JSONObject {
         check(supported)

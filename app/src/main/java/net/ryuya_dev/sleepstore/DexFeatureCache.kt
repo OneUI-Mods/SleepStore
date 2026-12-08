@@ -1,6 +1,7 @@
 package net.ryuya_dev.sleepstore
 
 import android.content.SharedPreferences
+import android.os.Build
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -11,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object DexFeatureCache {
     const val FRAMEWORK_JAR = "/system/framework/framework.jar"
     const val REMOTE_GROUP = "dexkit_cache"
+    const val SCHEMA_VERSION = 2
     private const val STATE_READY = "ready"
     private const val STATE_MISSING = "missing"
 
@@ -19,15 +21,23 @@ internal object DexFeatureCache {
     private val memory = ConcurrentHashMap<String, CachedEntry>()
     @Volatile private var remotePrefs: SharedPreferences? = null
 
-    /** フック側から参照する RemotePreferences を設定する。 */
+    /** フック側から参照する読み取り専用 RemotePreferences を設定する。 */
     fun configureRemote(prefs: SharedPreferences?) {
         remotePrefs = prefs
     }
 
-    internal fun buildKey(feature: String, jar: File): String =
-        "$feature|${BuildConfig.VERSION_CODE}|${jar.length()}|${jar.lastModified()}|${jar.path}"
+    /**
+     * スキーマ版・モジュール版・Build.FINGERPRINT・対象 JAR メタデータを含むキャッシュキーを生成する。
+     */
+    internal fun buildKey(
+        feature: String,
+        jar: File,
+        schemaVersion: Int = SCHEMA_VERSION,
+        moduleVersion: Int = BuildConfig.VERSION_CODE,
+        fingerprint: String = safeFingerprint(),
+    ): String = "$feature|s$schemaVersion|v$moduleVersion|$fingerprint|${jar.length()}|${jar.lastModified()}|${jar.path}"
 
-    /** 機能単位でキャッシュまたは RemotePreferences から解決結果を取得する。 */
+    /** 機能単位でメモリキャッシュまたは RemotePreferences から解決結果を取得する。 */
     fun resolve(feature: String, jarPath: String = FRAMEWORK_JAR): Map<String, String>? {
         val jar = File(jarPath).takeIf { it.isFile && it.canRead() } ?: return null
         val key = buildKey(feature, jar)
@@ -38,6 +48,10 @@ internal object DexFeatureCache {
         val entry = decode(raw) ?: return null
         memory[key] = entry
         return entry.bindings.takeIf { entry.ready }
+    }
+
+    internal fun clearMemoryForTest() {
+        memory.clear()
     }
 
     internal fun encode(ready: Boolean, bindings: Map<String, String>): String = buildString {
@@ -57,4 +71,7 @@ internal object DexFeatureCache {
         }
         return CachedEntry(ready = state == STATE_READY, bindings = bindings)
     }
+
+    internal fun safeFingerprint(): String =
+        runCatching { Build.FINGERPRINT }.getOrNull().orEmpty().ifBlank { "unknown" }
 }

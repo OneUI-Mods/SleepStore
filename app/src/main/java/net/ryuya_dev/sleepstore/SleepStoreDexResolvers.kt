@@ -85,7 +85,7 @@ internal object SleepStoreDexResolvers {
     }
 
     private fun scanSessionPreservation(bridge: DexKitBridge): Map<String, String>? {
-        val proxy = bridge.findMethod {
+        val candidates = bridge.findMethod {
             searchPackages("android.content.pm")
             matcher {
                 name = "createSession"
@@ -97,7 +97,12 @@ internal object SleepStoreDexResolvers {
                 )
                 returnType = "int"
             }
-        }.map { it.declaredClassName }.firstOrNull { it.endsWith("\$Stub\$Proxy") } ?: return null
+        }.map { it.declaredClassName }
+        val proxy = selectInstallerProxy(candidates) ?: return null
         return mapOf("installerProxy" to proxy)
     }
+
+    /** 曖昧一致を避けるため、$Stub$Proxy 候補が一意に定まる場合のみクラス名を返す。 */
+    internal fun selectInstallerProxy(classNames: Collection<String>): String? =
+        classNames.singleOrNull { it.endsWith("\$Stub\$Proxy") }
 }

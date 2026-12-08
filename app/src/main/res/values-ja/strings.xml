@@ -11,6 +11,11 @@
 <string name="repair_result">修復 %1$d件\n再確認で対象外 %2$d件\n失敗 %3$d件</string>
 <string name="repair_unavailable">ディープスリープを確認できませんでした。SleepStoreのroot権限を確認してから再試行してください。</string>
 <string name="protection_body">Samsung が自動無効化したアプリを、Vector / LSPosed で選択したアプリ内でだけ有効として扱います。バックグラウンド制限とディープスリープの一覧を維持し、手動で無効にしたアプリの状態は変えません。</string>
+<string name="crash_guard_title">クラッシュ保護</string>
+<string name="crash_guard_description">フック対象のストアアプリが 10 分以内に 3 回連続でクラッシュすると、モジュール・ストアアプリ・OS のいずれかが更新されるまでフックを自動停止します。ここから手動で解除することもできます。</string>
+<string name="crash_guard_status">手動リセット世代: %1$d</string>
+<string name="crash_guard_reset">クラッシュ保護をリセット</string>
+<string name="crash_guard_reset_done">クラッシュ保護をリセットしました（世代 %1$d）。対象のストアアプリを再起動するとフックが再有効化されます。</string>
 <string name="setup_title">適用範囲と更新アプリ</string>
 <string name="setup_body">modern Xposed API 102 対応の Vector / LSPosed で SleepStore を有効にし、使用するストア・更新アプリを選択して、それぞれを再起動してください。Runner の操作は不要です。Samsung の自動無効化 API を搭載した Android 16 または 17 が必要です。</string>
 <string name="framework_active">このアプリとフレームワークが接続済み</string>

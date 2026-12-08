@@ -36,6 +36,8 @@ class StoreHook : XposedModule() {
     private var process: String? = null
     private var hostPackage: String? = null
     private var hostLoader: ClassLoader? = null
+    private var hostAppInfo: ApplicationInfo? = null
+    private var activeGuard: StoreCrashGuard? = null
     private var diagnostic: Thread? = null
     private var retiring = false
     @Volatile private var packageListTypes: Set<String> = PACKAGE_LIST_TYPES
@@ -55,7 +57,12 @@ class StoreHook : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage()) return
-        installForPackage(param.getPackageName(), param.getClassLoader(), coldStart = true)
+        installForPackage(
+            param.getPackageName(),
+            param.getClassLoader(),
+            param.getApplicationInfo(),
+            coldStart = true,
+        )
     }
 
     @Synchronized
@@ -63,7 +70,10 @@ class StoreHook : XposedModule() {
         val pkg = hostPackage ?: return false
         val loader = hostLoader ?: return false
         if (diagnostic?.isAlive == true) return false
-        param.setSavedInstanceState(arrayOf(pkg, loader))
+        // ホットリロード前に旧タイマーを解除し、意図的な再読込がクラッシュとして誤計上されないようにする。
+        StoreCrashGuard.cancelScheduledHealthy()
+        activeGuard?.clearPending()
+        param.setSavedInstanceState(arrayOf<Any?>(pkg, loader, hostAppInfo))
         retiring = true
         return true
     }
@@ -73,7 +83,8 @@ class StoreHook : XposedModule() {
         val state = param.savedInstanceState as? Array<*> ?: return
         val pkg = state.getOrNull(0) as? String ?: return
         val loader = state.getOrNull(1) as? ClassLoader ?: return
-        if (!installForPackage(pkg, loader, coldStart = false)) return
+        val appInfo = state.getOrNull(2) as? ApplicationInfo
+        if (!installForPackage(pkg, loader, appInfo, coldStart = false)) return
         param.oldHookHandles.forEach { it.unhook() }
         ModernHook.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
         if (process == pkg && pkg != BuildConfig.APPLICATION_ID) {
@@ -87,29 +98,27 @@ class StoreHook : XposedModule() {
         }
     }
 
-    private fun installForPackage(pkg: String, loader: ClassLoader, coldStart: Boolean): Boolean {
+    private fun installForPackage(
+        pkg: String,
+        loader: ClassLoader,
+        appInfo: ApplicationInfo?,
+        coldStart: Boolean,
+    ): Boolean {
         if (BuildConfig.APPLICATION_ID.equals(pkg)) {
             if (!installFrameworkIndicator(loader)) return false
             hostPackage = pkg
             hostLoader = loader
+            hostAppInfo = appInfo
             return true
         }
-        // Vector / LSPosed scope is the allowlist. Never change policy owners' view.
+        // Vector / LSPosed のスコープ設定を許可リストとし、システム側のポリシー保持プロセスは対象外にする。
         if (StoreHook.EXCLUDED!!.contains(pkg) || "system_server" == process) return false
-        // Require the known Android versions and resolve the Samsung methods before installing hooks.
-        if (
-            Build.VERSION.SDK_INT !in 35..37 || !"samsung".equals(Build.MANUFACTURER, ignoreCase = true)
-        ) {
-            ModernHook.log(
-                ("UNSUPPORTED package=" +
-                    pkg +
-                    " sdk=" +
-                    Build.VERSION.SDK_INT +
-                    " manufacturer=" +
-                    Build.MANUFACTURER)
-            )
+        // メーカー名縛りは撤廃し、SDK 条件とフレームワーク契約（isPackageAutoDisabled 等）の一致で判定する。
+        if (!Eligibility.isSdkSupported(Build.VERSION.SDK_INT)) {
+            ModernHook.log("UNSUPPORTED package=$pkg sdk=${Build.VERSION.SDK_INT}")
             return false
         }
+        var guard: StoreCrashGuard? = null
         try {
             DexFeatureCache.configureRemote(
                 runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
@@ -122,6 +131,28 @@ class StoreHook : XposedModule() {
             remote = StoreHook.invoke(globals!!.getDeclaredMethod("getPackageManager"), null)
             rawState = stateRead("getApplicationEnabledSetting", Int::class.javaPrimitiveType!!)
             rawAuto = stateRead("isPackageAutoDisabled", Boolean::class.javaPrimitiveType!!)
+
+            // 対象契約の一致確認後にストアアプリ向け CrashGuard を検査し、連続クラッシュ時はフックを抑止する。
+            val guardDir = StoreCrashGuard.guardDirectoryFor(appInfo)
+            if (guardDir != null) {
+                val guardRemote = runCatching {
+                    getRemotePreferences(StoreCrashGuard.REMOTE_GROUP)
+                }.getOrNull()
+                val resetEpoch = StoreCrashGuard.readRemoteResetEpoch(guardRemote)
+                val storeVersion = StoreCrashGuard.resolveStoreVersion(appInfo)
+                val candidateGuard = StoreCrashGuard(
+                    guardDir = guardDir,
+                    processName = process ?: pkg,
+                    storeVersion = storeVersion,
+                )
+                StoreCrashGuard.cancelScheduledHealthy()
+                if (!candidateGuard.beginAttempt(resetEpoch)) {
+                    ModernHook.log("CRASH_GUARD_BLOCKED package=$pkg process=$process resetEpoch=$resetEpoch")
+                    return false
+                }
+                guard = candidateGuard
+            }
+
             install(ModernHook.findClass(pmDex?.appPackageManagerClass ?: "android.app.ApplicationPackageManager", null))
             install(remote!!.javaClass)
             installSessionStatePreservation(pkg)
@@ -144,11 +175,19 @@ class StoreHook : XposedModule() {
             )
             hostPackage = pkg
             hostLoader = loader
+            hostAppInfo = appInfo
+            activeGuard = guard
+            guard?.let { currentGuard ->
+                // 起動 15 秒後にバックグラウンドで健全化を記録する。
+                StoreCrashGuard.scheduleHealthy { currentGuard.healthy() }
+            }
             return true
         } catch (e: Throwable) {
-            // A changed or inaccessible Samsung contract leaves the host untouched.
+            // 契約不一致またはアクセス不可の場合はフックを完全に巻き戻してホストを無傷に保つ。
             ModernHook.log("HOST_DISABLED package=" + pkg + " reason=" + e)
             unhookAll()
+            StoreCrashGuard.cancelScheduledHealthy()
+            guard?.clearPending()
             return false
         }
     }

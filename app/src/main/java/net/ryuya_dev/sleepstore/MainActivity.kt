@@ -34,6 +34,7 @@ import org.json.JSONArray
 
 class MainActivity : AppCompatActivity() {
     private var content: LinearLayout? = null
+    private var crashGuardStatusView: TextView? = null
     private var repairBusy = false
     private val repairWorker by lazy { BackgroundExecutors.serial("SleepStore-repair", daemon = true) }
 
@@ -79,6 +80,20 @@ class MainActivity : AppCompatActivity() {
         section(getString(R.string.protection_title))
         val protection = card()
         text(protection, getString(R.string.protection_body), 16, false, 0)
+        // 2.5. ストアアプリ向けクラッシュ保護の手動リセット設定。
+        section(getString(R.string.crash_guard_title))
+        val crashGuardCard = card()
+        text(crashGuardCard, getString(R.string.crash_guard_description), 14, false, 10)
+        crashGuardStatusView = addStatusText(
+            crashGuardCard,
+            getString(R.string.crash_guard_status, StoreCrashGuard.readLocalResetEpoch(this)),
+        )
+        button(
+            crashGuardCard,
+            getString(R.string.crash_guard_reset),
+            Runnable { resetCrashGuard() },
+            filled = true,
+        )
         // 3. Optional repair tool.
         if (DeepSleepRepair.supported) {
             section(getString(R.string.repair_title))
@@ -109,6 +124,28 @@ class MainActivity : AppCompatActivity() {
         )
         divider(about)
         button(about, getString(R.string.licenses), Runnable { this.licenses() })
+    }
+
+    /** ストアアプリ向けクラッシュ保護のリセット世代番号を更新し、commit() で即時反映する。 */
+    private fun resetCrashGuard() {
+        val nextEpoch = FrameworkServiceConnection.resetCrashGuard(applicationContext)
+        crashGuardStatusView?.text = getString(R.string.crash_guard_status, nextEpoch)
+        MaterialAlertDialogBuilder(this)
+            .setMessage(getString(R.string.crash_guard_reset_done, nextEpoch))
+            .setPositiveButton(R.string.close, null)
+            .show()
+    }
+
+    private fun addStatusText(parent: LinearLayout, value: String): TextView {
+        val label = TextView(this)
+        label.text = value
+        TextViewCompat.setTextAppearance(
+            label,
+            com.google.android.material.R.style.TextAppearance_Material3_LabelLarge,
+        )
+        label.setTextColor(color(androidx.appcompat.R.attr.colorPrimary))
+        parent.addView(label, LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        return label
     }
 
     private fun checkDeepSleep(packages: List<String>? = null) {

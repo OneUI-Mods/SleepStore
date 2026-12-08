@@ -28,6 +28,6 @@
         <provider
             android:name=".DexKitProvider"
             android:authorities="${applicationId}.dexkit"
-            android:exported="true" />
+            android:exported="false" />
     </application>
 </manifest>
