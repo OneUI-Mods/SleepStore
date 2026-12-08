@@ -12,10 +12,9 @@ Galaxyの**ディープスリープ中のアプリ**を、ディープスリー�
 | --- | --- |
 | 端末 | Samsungの自動無効化APIを搭載したAndroid 15／16／17のGalaxy |
 | フレームワーク | Vectorなど、Xposed API 102に対応したもの |
-| 実機で確認したストア | Galaxy S26 UltraのGoogle PlayストアとGalaxy Store |
-| ほかのアプリ | Aurora Store、Obtainiumなどのストアや更新アプリも対象に選べます。 |
+| 対応ストア | Google Playストア、Galaxy Storeのほか、Aurora StoreやObtainiumなどのストア・更新アプリ |
 
-確認したファームウェア、ストアのバージョン、検証内容は[実機検証の記録](docs/validation.md)を参照してください。
+機能別のDexKit解析と永続キャッシュに対応しており、システム更新や解析ルールの変更時だけ再解析するため、通常のストア起動時は軽量に動作します。検証の詳細は[実機検証の記録](docs/validation.md)を参照してください。
 
 ## 初回設定
 

@@ -12,10 +12,9 @@ Keep apps in Samsung's **Deep sleeping apps** list and still check for their upd
 | --- | --- |
 | Device | Samsung Galaxy on Android 15, 16, or 17 with Samsung's auto-disable API |
 | Framework | Xposed API 102, such as Vector |
-| Verified stores | Google Play Store and Galaxy Store on a Galaxy S26 Ultra |
-| Other stores | You can also select stores and updaters such as Aurora Store or Obtainium. |
+| Supported stores | Google Play Store, Galaxy Store, and other stores or updaters such as Aurora Store or Obtainium |
 
-See the [device validation results](docs/validation.md) for the firmware, store versions, and checks performed.
+SleepStore uses per-feature DexKit resolution with persistent caching. Analysis runs only when the framework or module rules change, keeping normal store launches lightweight. See the [device validation results](docs/validation.md) for validation details.
 
 ## Set up SleepStore
 
