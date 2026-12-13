@@ -123,6 +123,9 @@ class MainActivity : AppCompatActivity() {
             Runnable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MainActivity.SOURCE))) },
         )
         divider(about)
+        layoutInflater.inflate(R.layout.material_you, about, true)
+        bindMaterialYou(about)
+        divider(about)
         button(about, getString(R.string.licenses), Runnable { this.licenses() })
     }
 
