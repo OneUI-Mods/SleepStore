@@ -13,8 +13,8 @@ android {
         applicationId 'net.ryuya_dev.sleepstore'
         minSdk 35
         targetSdk 36
-        versionCode 22
-        versionName '0.2.20'
+        versionCode 23
+        versionName '0.2.21'
         // 実機 Galaxy (64bit arm64-v8a) 専用のため libdexkit.so 等の不要 ABI を除外
         ndk { abiFilters 'arm64-v8a' }
     }
