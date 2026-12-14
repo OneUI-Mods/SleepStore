@@ -1,0 +1,64 @@
+# SleepStore
+
+[日本語](README.md) · English
+
+Keep apps in Samsung’s **Deep sleeping apps** list and still check for updates in Google Play Store or Galaxy Store. SleepStore makes those apps visible to the stores you select in Vector while preserving Samsung’s background restrictions and the state of manually disabled apps.
+
+[Download the signed APK](https://github.com/OneUI-Mods/SleepStore/releases/latest) · [Report a problem](https://github.com/OneUI-Mods/SleepStore/issues/new)
+
+## Compatibility
+
+| Requirement | Details |
+| --- | --- |
+| Device | Samsung Galaxy (`arm64-v8a`) running Android 15, 16, or 17 with Samsung’s auto-disable API |
+| Framework | Vector or another framework supporting Xposed API 102 |
+| Stores | Google Play Store, Galaxy Store, and other stores or updaters such as Aurora Store and Obtainium |
+
+Each store decides which updates to offer and install based on its compatibility rules and rollout schedule. See the [device validation results](docs/validation.md) for details by device and version.
+
+## Set up SleepStore
+
+1. Install the signed APK from [GitHub Releases](https://github.com/OneUI-Mods/SleepStore/releases/latest).
+2. In Vector, enable **SleepStore** and add the stores you use to the module’s scope. Configure the scope separately for each Android profile you use.
+3. Force-stop and reopen the selected stores once, then check for updates as usual.
+
+To check the connection status, add **SleepStore itself** to the scope. “Framework connected to this app” means Vector loaded the module into the SleepStore settings process. Check Vector to confirm that each store is also in scope for the same profile.
+
+## Update or turn off SleepStore
+
+- **To update**, install the signed APK over your existing copy. Force-stop and reopen the selected stores once if Vector’s hot update doesn’t take effect or if you’re upgrading from 0.2.4 or earlier on Android 17.
+- **To turn it off**, disable SleepStore in Vector, then force-stop and reopen the affected stores.
+
+Neither change requires a device restart. SleepStore leaves Android system, SystemUI, and Device Care untouched.
+
+## Crash protection (CrashGuard)
+
+If the same store process crashes on startup three times in a row, SleepStore automatically pauses hooks for that process. The guard counts consecutive failures when each launch is within 10 minutes of the previous one. Hooks resume after an update to SleepStore, the affected store, or the OS.
+
+To resume manually, open SleepStore settings, tap **Crash protection → Reset crash guard**, then restart the affected store.
+
+## Repair deep sleep
+
+An update from Google Play Store or Galaxy Store can re-enable an app that’s still on the deep sleep list. On Galaxy devices running Android 17, SleepStore can restore its disabled state. **This requires root.**
+
+1. Tap **Repair deep sleep → Check for affected apps** to scan the current profile.
+2. Review the list and tap **Restore disabled state**. SleepStore rechecks each app and restores the disabled state only for stopped apps that still qualify.
+
+## Theme and licenses
+
+Both options are under **About SleepStore** in settings.
+
+- Turn on **Material You** to match the app’s colors to your wallpaper using Material 3 Dynamic Color. SleepStore uses its default blue theme when the switch is off or your device doesn’t support dynamic colors.
+- Open **Open source licenses** to search the licenses for SleepStore and its libraries in one place. Select an entry to read or copy the license text.
+
+## Startup performance and APK size
+
+SleepStore uses `DexKitProvider` to analyze the Android framework with DexKit and persist the results for each feature. Stores normally reuse those results through `RemotePreferences` at startup. SleepStore rescans only features whose cached results are unavailable or invalid, for example after a system update, a SleepStore update, or a change to the analysis rules.
+
+Release builds use R8 to shrink DEX code and reduce DEX memory use in each process in Vector’s scope. They also remove unused resources and unnecessary metadata and include native libraries only for `arm64-v8a` to keep the APK small.
+
+## Development and license
+
+[Developer guide](docs/development.md) · [Build environment](docs/build-environment.md) · [Changelog](CHANGELOG.md)
+
+[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)

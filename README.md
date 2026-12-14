@@ -1,43 +1,64 @@
 # SleepStore
 
-English · [日本語](README.ja.md)
+[日本語](README.md) · [English](README.en.md)
 
-Keep apps in Samsung's **Deep sleeping apps** list and still check for their updates in Google Play Store or Galaxy Store. SleepStore makes those apps visible to the stores you select in Vector while preserving Samsung's background restrictions and the state of manually disabled apps.
+Galaxy の **ディープスリープ中のアプリ** を一覧から外さずに、Google Play ストアや Galaxy Store で更新を確認できます。SleepStore は Vector で選んだストアにだけ対象アプリを表示し、Samsung のバックグラウンド制限と手動で無効にしたアプリの状態を維持します。
 
-[Download the signed APK](https://github.com/OneUI-Mods/SleepStore/releases/latest) · [Report a problem](https://github.com/OneUI-Mods/SleepStore/issues/new)
+[署名済み APK をダウンロード](https://github.com/OneUI-Mods/SleepStore/releases/latest) · [不具合を報告](https://github.com/OneUI-Mods/SleepStore/issues/new)
 
-## Compatibility
+## 対応環境
 
-| Requirement | Details |
+| 項目 | 対応内容 |
 | --- | --- |
-| Device | Samsung Galaxy on Android 15, 16, or 17 with Samsung's auto-disable API |
-| Framework | Xposed API 102, such as Vector |
-| Supported stores | Google Play Store, Galaxy Store, and other stores or updaters such as Aurora Store or Obtainium |
+| 端末 | Samsung の自動無効化 API を搭載した Android 15／16／17 の Galaxy（`arm64-v8a`） |
+| フレームワーク | Vector など、Xposed API 102 に対応したもの |
+| 対象ストア | Google Play ストア、Galaxy Store のほか、Aurora Store や Obtainium などのストア・更新アプリ |
 
-SleepStore uses per-feature DexKit resolution with persistent caching. Analysis runs only when the framework or module rules change, keeping normal store launches lightweight. See the [device validation results](docs/validation.md) for validation details.
+更新の提供やインストールは、互換性や段階配信など、各ストアの条件に従います。端末やバージョンごとの確認内容は[実機検証の記録](docs/validation.md)を参照してください。
 
-## Set up SleepStore
+## 初回設定
 
-1. Install the signed APK from [GitHub Releases](https://github.com/OneUI-Mods/SleepStore/releases/latest).
-2. In Vector, enable **SleepStore** and select each store you use in the module's scope. Configure the scope for each Android profile you use.
-3. Force-stop and reopen the selected stores once, then check for updates as usual.
+1. [GitHub Releases](https://github.com/OneUI-Mods/SleepStore/releases/latest) から署名済み APK をインストールします。
+2. Vector で **SleepStore** を有効にし、利用するストアをモジュールの適用範囲に追加します。複数の Android プロファイルを使う場合は、プロファイルごとに設定します。
+3. 対象ストアを一度強制停止して開き直し、普段どおり更新を確認します。
 
-Select **SleepStore** itself in the scope if you want to see the connection status in its settings. That status reports whether Vector loaded SleepStore into the settings app. To check a store, confirm that the store is selected in the scope for the same Android profile.
+接続状態を確認するには、適用範囲に **SleepStore 自身** も追加します。設定画面の「このアプリとフレームワークが接続済み」は、SleepStore 自身の接続状態だけを示します。対象ストアも同じプロファイルの適用範囲に入っているか、Vector で確認してください。
 
-## Update or turn off SleepStore
+## 更新・停止
 
-- **Updating from 0.2.4 or earlier on Android 17.** Install over your existing copy, then force-stop and reopen the selected stores once.
-- **Hot updates.** Vector applied the update from 0.2.5 to 0.2.6 while Google Play Store and Galaxy Store stayed running. If a store keeps using the older version, reopen it once.
-- **Turning it off.** Disable SleepStore in Vector, then force-stop and reopen the affected stores.
+- **更新するには**、署名済み APK を上書きインストールします。Vector のホット更新が反映されない場合や、Android 17 で 0.2.4 以前から更新する場合は、対象ストアを一度強制停止して開き直します。
+- **停止するには**、Vector で SleepStore を無効にしてから、対象ストアを強制停止して開き直します。
 
-These steps work without restarting the phone. Each store still decides which updates to offer and install based on its compatibility rules and rollout schedule. Android system, SystemUI, and Device Care retain their stock behavior.
+いずれも端末の再起動は不要です。Android システム、SystemUI、デバイスケアはフックの対象外です。
 
-## Repair deep sleep
+## クラッシュ保護（CrashGuard）
 
-On Galaxy devices running Android 17, **Repair deep sleep → Check for affected apps** finds apps whose disabled state was reset after an update from Google Play Store or Galaxy Store. The check uses root and covers the current profile. After you review and confirm the list, SleepStore restores the disabled state of affected apps that are stopped.
+対象ストアの同じプロセスが起動直後に 3 回連続でクラッシュすると、SleepStore はそのプロセスへのフックを自動停止します。前回の起動から 10 分以内に再起動した場合に連続と判定します。SleepStore、対象ストア、OS のいずれかが更新されると、フックが再開します。
 
-## Development and license
+手動で再開するには、SleepStore の設定で **クラッシュ保護 → クラッシュ保護をリセット** をタップし、対象ストアを再起動してください。
 
-[Developer guide](docs/development.md) · [Build environment](docs/build-environment.md) · [Changelog](CHANGELOG.md)
+## 自動無効化の修復
 
-[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+Android 17 の Galaxy では、Google Play ストアや Galaxy Store での更新後に、ディープスリープの一覧に残ったまま有効になったアプリを修復できます。**root 権限が必要です。**
+
+1. **ディープスリープを修復 → 修復対象を確認** をタップして、現在のプロファイルを調べます。
+2. 一覧を確認し、**無効状態に戻す** をタップします。再確認時も条件を満たす停止中のアプリだけを自動無効化の状態に戻します。
+
+## テーマとライセンス
+
+設定画面の **SleepStore について** から利用できます。
+
+- **Material You** をオンにすると、対応端末では Material 3 の Dynamic Color で壁紙に合わせた配色になります。オフにした場合や非対応端末では、標準のブルーテーマを使います。
+- **オープンソースライセンス** では、SleepStore 本体と使用ライブラリのライセンスをまとめて検索できます。項目を開くと、本文を閲覧・コピーできます。
+
+## 起動時の負荷と APK サイズ
+
+SleepStore は DexKit で Android のフレームワークを機能ごとに解析し、`DexKitProvider` が結果を永続キャッシュに保存します。通常のストア起動時は `RemotePreferences` 経由で結果を再利用します。システムや SleepStore の更新、解析ルールの変更などでキャッシュが使えなくなった機能だけを再解析します。
+
+配布版では R8 で DEX を縮小し、Vector の適用範囲に含まれる各プロセスの DEX メモリ使用量を抑えています。さらに、不要なリソースとメタデータを除外し、ネイティブライブラリを `arm64-v8a` に絞って APK を小さくしています。
+
+## 開発・ライセンス
+
+[開発者向けガイド](docs/development.md) · [ビルド環境](docs/build-environment.md) · [変更履歴](CHANGELOG.md)
+
+[MIT License](LICENSE) · [第三者ライセンス](THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
