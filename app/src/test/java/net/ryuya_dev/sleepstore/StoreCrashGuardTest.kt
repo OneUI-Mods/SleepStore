@@ -1,6 +1,9 @@
 package net.ryuya_dev.sleepstore
 
+import android.app.ActivityManager.RunningAppProcessInfo
+import android.app.ApplicationExitInfo
 import java.io.File
+import net.ryuya_dev.sleepstore.StoreCrashGuard.ExitRecord
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -100,9 +103,9 @@ class StoreCrashGuardTest {
 
         assertTrue(guard.beginAttempt())
         now += 5_000L
-        assertTrue(guard.beginAttempt()) // failures = 1
+        assertTrue(guard.beginAttempt()) // 失敗数は 1
         now += StoreCrashGuard.WINDOW_MS + 1L
-        assertTrue(guard.beginAttempt()) // 窓超過により failures = 0
+        assertTrue(guard.beginAttempt()) // 時間窓の超過により失敗数は 0
         assertEquals(0, guard.readState()?.consecutiveFailures)
 
         now += StoreCrashGuard.HEALTHY_DELAY_MS
@@ -241,5 +244,260 @@ class StoreCrashGuardTest {
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    private var nowMs = 1_000_000L
+
+    private fun newGuard(maxFailures: Int = 3) = StoreCrashGuard(
+        guardDir = tempFolder.newFolder(),
+        processName = "com.android.vending:background",
+        moduleVersion = 25,
+        storeVersion = "100",
+        fingerprint = "fp-1",
+        maxConsecutiveFailures = maxFailures,
+        clock = { nowMs },
+        warnLogger = { _, _ -> },
+    )
+
+    private fun exit(
+        pid: Int,
+        reason: Int,
+        importance: Int = RunningAppProcessInfo.IMPORTANCE_CACHED,
+    ) = ExitRecord(pid, reason, importance, ++nowMs)
+
+    @Test
+    fun repeatedBenignExitsNeverCountOrBlock() {
+        val reasons = listOf(
+            ApplicationExitInfo.REASON_EXIT_SELF,
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            ApplicationExitInfo.REASON_USER_REQUESTED,
+            ApplicationExitInfo.REASON_USER_STOPPED,
+            ApplicationExitInfo.REASON_DEPENDENCY_DIED,
+            ApplicationExitInfo.REASON_PERMISSION_CHANGE,
+            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+            ApplicationExitInfo.REASON_OTHER,
+            ApplicationExitInfo.REASON_FREEZER,
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            ApplicationExitInfo.REASON_ANR,
+        )
+        for (reason in reasons) {
+            val guard = newGuard()
+            assertTrue(guard.beginAttempt(currentPid = 100))
+            for (pid in 101..106) {
+                val record = exit(pid - 1, reason)
+                assertTrue("終了理由=$reason", guard.beginAttempt(currentPid = pid, exits = listOf(record)))
+                val state = guard.readState()!!
+                assertEquals(0, state.consecutiveFailures)
+                assertFalse(state.blocked)
+                assertTrue(state.pending)
+                assertEquals(record.timestampMs, state.lastExitTimestamp)
+            }
+        }
+    }
+
+    @Test
+    fun crashesAndForegroundAnrsCountAfterHealthyAndBlockOnThirdFailure() {
+        val cases = listOf(
+            ApplicationExitInfo.REASON_CRASH to RunningAppProcessInfo.IMPORTANCE_CACHED,
+            ApplicationExitInfo.REASON_CRASH_NATIVE to RunningAppProcessInfo.IMPORTANCE_CACHED,
+            ApplicationExitInfo.REASON_ANR to RunningAppProcessInfo.IMPORTANCE_FOREGROUND,
+            ApplicationExitInfo.REASON_ANR to RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE,
+        )
+        for ((reason, importance) in cases) {
+            val guard = newGuard()
+            assertTrue(guard.beginAttempt(currentPid = 100))
+            nowMs += StoreCrashGuard.HEALTHY_DELAY_MS
+            guard.healthy()
+            assertEquals(100, guard.readState()!!.lastPid)
+            for (count in 1..3) {
+                val record = exit(99 + count, reason, importance)
+                val allowed = guard.beginAttempt(currentPid = 100 + count, exits = listOf(record))
+                assertEquals(count < 3, allowed)
+                assertEquals(count, guard.readState()!!.consecutiveFailures)
+            }
+            assertTrue(guard.readState()!!.blocked)
+            assertFalse(guard.hasProvisionalBlock())
+        }
+    }
+
+    @Test
+    fun delayedBenignExitsRollBackEveryProvisionalFailure() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        for (pid in 101..106) {
+            val reason = if (pid % 2 == 0) ApplicationExitInfo.REASON_FREEZER else ApplicationExitInfo.REASON_OTHER
+            val record = exit(pid - 1, reason)
+            assertTrue(guard.beginAttempt(currentPid = pid, exitsAvailable = false))
+            assertTrue(guard.needsExitReconciliation())
+            assertEquals(1, guard.readState()!!.consecutiveFailures)
+            guard.reconcileWithExitRecords(pid, listOf(record))
+            assertFalse(guard.needsExitReconciliation())
+            val state = guard.readState()!!
+            assertEquals(0, state.consecutiveFailures)
+            assertEquals(record.timestampMs, state.lastExitTimestamp)
+            assertFalse(state.blocked)
+        }
+    }
+
+    @Test
+    fun benignThirdExitLiftsProvisionalBlockAndKeepsTwoRealFailures() {
+        for (reason in listOf(ApplicationExitInfo.REASON_OTHER, ApplicationExitInfo.REASON_FREEZER)) {
+            val guard = newGuard()
+            assertTrue(guard.beginAttempt(currentPid = 100))
+            for (pid in 101..102) {
+                val crash = exit(pid - 1, ApplicationExitInfo.REASON_CRASH)
+                assertTrue(guard.beginAttempt(currentPid = pid, exits = listOf(crash)))
+            }
+            val record = exit(102, reason)
+            assertFalse(guard.beginAttempt(currentPid = 103, exitsAvailable = false))
+            assertTrue(guard.hasProvisionalBlock())
+            guard.reconcileWithExitRecords(103, listOf(record))
+            assertFalse(guard.hasProvisionalBlock())
+            val state = guard.readState()!!
+            assertFalse(state.blocked)
+            assertFalse(state.pending)
+            assertEquals(2, state.consecutiveFailures)
+            assertTrue(guard.beginAttempt(currentPid = 104))
+            assertEquals(2, guard.readState()!!.consecutiveFailures)
+        }
+    }
+
+    @Test
+    fun delayedCrashConfirmationCountsExactlyOnceAndKeepsBlock() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        for (count in 1..3) {
+            val pid = 100 + count
+            val record = exit(pid - 1, ApplicationExitInfo.REASON_CRASH)
+            assertEquals(count < 3, guard.beginAttempt(currentPid = pid, exitsAvailable = false))
+            assertEquals(count == 3, guard.hasProvisionalBlock())
+            guard.reconcileWithExitRecords(pid, listOf(record))
+            assertFalse(guard.needsExitReconciliation())
+            assertEquals(count, guard.readState()!!.consecutiveFailures)
+        }
+        assertFalse(guard.beginAttempt(currentPid = 104))
+        assertFalse(guard.hasProvisionalBlock())
+    }
+
+    @Test
+    fun delayedRuntimeCrashCanBlockAndSurvivesHealthyTimer() {
+        val guard = newGuard(maxFailures = 1)
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        guard.healthy(100)
+        val record = exit(100, ApplicationExitInfo.REASON_CRASH)
+        assertTrue(guard.beginAttempt(currentPid = 101, exitsAvailable = false))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+        guard.reconcileWithExitRecords(999, listOf(record))
+        assertTrue(guard.needsExitReconciliation())
+        guard.reconcileWithExitRecords(101, listOf(record))
+        guard.reconcileWithExitRecords(101, listOf(record))
+        guard.healthy(101)
+        val state = guard.readState()!!
+        assertEquals(1, state.consecutiveFailures)
+        assertTrue(state.blocked)
+        assertFalse(state.pending)
+        assertEquals(record.timestampMs, state.lastExitTimestamp)
+    }
+
+    @Test
+    fun lateBenignExitDoesNotRestoreFailuresClearedByHealthy() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        assertTrue(guard.beginAttempt(currentPid = 101))
+        val record = exit(101, ApplicationExitInfo.REASON_OTHER)
+        assertTrue(guard.beginAttempt(currentPid = 102, exitsAvailable = false))
+        guard.healthy(102)
+        guard.reconcileWithExitRecords(102, listOf(record))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+        assertEquals(record.timestampMs, guard.readState()!!.lastExitTimestamp)
+    }
+
+    @Test
+    fun samePidAndHistoryBeforeResetDoNotCountAsNewCrashes() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        val oldCrash = exit(100, ApplicationExitInfo.REASON_CRASH)
+        val history = listOf(exit(500, ApplicationExitInfo.REASON_OTHER), oldCrash)
+        assertTrue(guard.beginAttempt(remoteResetEpoch = 1, currentPid = 100, exits = history))
+        repeat(4) {
+            nowMs++
+            assertTrue(guard.beginAttempt(currentPid = 100, exitsAvailable = false))
+            assertFalse(guard.needsExitReconciliation())
+            assertEquals(nowMs, guard.readState()!!.lastAttemptMs)
+            assertEquals(0, guard.readState()!!.consecutiveFailures)
+        }
+        guard.healthy(100)
+        assertEquals(history.first().timestampMs, guard.readState()!!.lastExitTimestamp)
+        assertTrue(guard.beginAttempt(currentPid = 101, exits = history))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+    }
+
+    @Test
+    fun onlyLatestMatchingExitMattersAndCrashWindowUsesExitTime() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        val crash = exit(100, ApplicationExitInfo.REASON_CRASH)
+        val benign = exit(100, ApplicationExitInfo.REASON_OTHER)
+        val unrelated = exit(500, ApplicationExitInfo.REASON_CRASH)
+        assertTrue(guard.beginAttempt(currentPid = 101, exits = listOf(unrelated, benign, crash)))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+        assertEquals(unrelated.timestampMs, guard.readState()!!.lastExitTimestamp)
+        val stale = exit(101, ApplicationExitInfo.REASON_CRASH)
+        nowMs += StoreCrashGuard.WINDOW_MS + 1
+        assertTrue(guard.beginAttempt(currentPid = 102, exits = listOf(stale)))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+        nowMs += StoreCrashGuard.WINDOW_MS + 1
+        val recent = exit(102, ApplicationExitInfo.REASON_CRASH)
+        assertTrue(guard.beginAttempt(currentPid = 103, exits = listOf(recent)))
+        assertEquals(1, guard.readState()!!.consecutiveFailures)
+    }
+
+    @Test
+    fun legacyStateWithoutPidOrTimestampKeepsPendingFallback() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        val legacyLines = guard.stateFile.readLines().filterNot {
+            it.startsWith("last_pid=") || it.startsWith("last_exit_timestamp=")
+        }
+        guard.stateFile.writeText(legacyLines.joinToString("\n"))
+        val legacy = guard.readState()!!
+        assertEquals(StoreCrashGuard.UNKNOWN_PID, legacy.lastPid)
+        assertEquals(0L, legacy.lastExitTimestamp)
+
+        assertTrue(guard.beginAttempt(currentPid = 101, exitsAvailable = false))
+        assertFalse(guard.needsExitReconciliation())
+        assertEquals(1, guard.readState()!!.consecutiveFailures)
+        assertEquals(101, guard.readState()!!.lastPid)
+    }
+
+    @Test
+    fun unknownReasonCountsOnlyPendingAttemptsAndEmptyHistoryIsAvailable() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        val unknown = exit(100, ApplicationExitInfo.REASON_UNKNOWN)
+        assertTrue(guard.beginAttempt(currentPid = 101, exits = listOf(unknown)))
+        assertEquals(1, guard.readState()!!.consecutiveFailures)
+        guard.healthy(101)
+        val afterHealthy = exit(101, ApplicationExitInfo.REASON_UNKNOWN)
+        assertTrue(guard.beginAttempt(currentPid = 102, exits = listOf(afterHealthy)))
+        assertEquals(0, guard.readState()!!.consecutiveFailures)
+        assertTrue(guard.beginAttempt(currentPid = 103, exits = emptyList()))
+        assertEquals(1, guard.readState()!!.consecutiveFailures)
+        assertFalse(guard.needsExitReconciliation())
+    }
+
+    @Test
+    fun delayedExpiredCrashDoesNotCountAfterHealthy() {
+        val guard = newGuard()
+        assertTrue(guard.beginAttempt(currentPid = 100))
+        guard.healthy(100)
+        val record = exit(100, ApplicationExitInfo.REASON_CRASH)
+        nowMs += StoreCrashGuard.WINDOW_MS + 1
+        assertTrue(guard.beginAttempt(currentPid = 101, exitsAvailable = false))
+        guard.reconcileWithExitRecords(101, listOf(record))
+        val state = guard.readState()!!
+        assertEquals(0, state.consecutiveFailures)
+        assertEquals(record.timestampMs, state.lastExitTimestamp)
     }
 }

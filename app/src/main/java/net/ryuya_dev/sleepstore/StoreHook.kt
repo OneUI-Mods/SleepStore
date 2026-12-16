@@ -26,7 +26,7 @@ import kotlin.jvm.JvmStatic
 import kotlin.math.log
 import org.json.JSONObject
 
-/* Applied only within the framework-selected scope. Never writes PM or MARs state. */
+/* フレームワークの指定範囲内でのみ動作し、PM や MARs の状態を書き換えない。 */
 class StoreHook : XposedModule() {
     private val hooks: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
     private val hooked: MutableSet<Method?> = HashSet<Method?>()
@@ -88,7 +88,7 @@ class StoreHook : XposedModule() {
         param.oldHookHandles.forEach { it.unhook() }
         ModernHook.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
         if (process == pkg && pkg != BuildConfig.APPLICATION_ID) {
-            // Application.attach has already run. Only the main process writes the new check.
+            // Application.attach は実行済みのため、メインプロセスだけで再診断する。
             val application = runCatching {
                 ModernHook.findClass("android.app.AppGlobals", null)
                     .getMethod("getInitialApplication")
@@ -118,6 +118,7 @@ class StoreHook : XposedModule() {
             ModernHook.log("UNSUPPORTED package=$pkg sdk=${Build.VERSION.SDK_INT}")
             return false
         }
+        val currentPid = Process.myPid()
         var guard: StoreCrashGuard? = null
         try {
             DexFeatureCache.configureRemote(
@@ -146,8 +147,19 @@ class StoreHook : XposedModule() {
                     storeVersion = storeVersion,
                 )
                 StoreCrashGuard.cancelScheduledHealthy()
-                if (!candidateGuard.beginAttempt(resetEpoch)) {
+                val collectedExits = StoreCrashGuard.collectExitRecordsForPackage(pkg)
+                val allowed = candidateGuard.beginAttempt(
+                    remoteResetEpoch = resetEpoch,
+                    currentPid = currentPid,
+                    exits = collectedExits.orEmpty(),
+                    exitsAvailable = collectedExits != null,
+                )
+                if (!allowed) {
                     ModernHook.log("CRASH_GUARD_BLOCKED package=$pkg process=$process resetEpoch=$resetEpoch")
+                    if (coldStart && candidateGuard.hasProvisionalBlock()) {
+                        // 暫定ブロック時は終了理由の再判定だけを行い、ストア用フックは次回起動まで保留する。
+                        hookApplicationAttach(candidateGuard, currentPid, runDiagnostic = false)
+                    }
                     return false
                 }
                 guard = candidateGuard
@@ -159,27 +171,14 @@ class StoreHook : XposedModule() {
             ModernHook.log(
                 "HOOK_READY package=" + pkg + " process=" + process + " methods=" + hooked.size
             )
-            if (coldStart) hooks.add(
-                ModernHook.findAndHookMethod(
-                    Application::class.java,
-                    "attach",
-                    Context::class.java,
-                    object : ModernHook.Callback() {
-                        override fun afterHookedMethod(p: ModernHook.Param) {
-                            if (p.hasThrowable()) return
-                            val context: Context? = p.args[0] as Context?
-                            if (context != null) startDiagnostic(context)
-                        }
-                    },
-                )
-            )
+            if (coldStart) hookApplicationAttach(guard, currentPid, runDiagnostic = true)
             hostPackage = pkg
             hostLoader = loader
             hostAppInfo = appInfo
             activeGuard = guard
             guard?.let { currentGuard ->
                 // 起動 15 秒後にバックグラウンドで健全化を記録する。
-                StoreCrashGuard.scheduleHealthy { currentGuard.healthy() }
+                StoreCrashGuard.scheduleHealthy { currentGuard.healthy(currentPid) }
             }
             return true
         } catch (e: Throwable) {
@@ -190,6 +189,26 @@ class StoreHook : XposedModule() {
             guard?.clearPending()
             return false
         }
+    }
+
+    private fun hookApplicationAttach(guard: StoreCrashGuard?, currentPid: Int, runDiagnostic: Boolean) {
+        hooks.add(
+            ModernHook.findAndHookMethod(
+                Application::class.java,
+                "attach",
+                Context::class.java,
+                object : ModernHook.Callback() {
+                    override fun afterHookedMethod(param: ModernHook.Param) {
+                        if (param.hasThrowable()) return
+                        val context = param.args[0] as? Context ?: return
+                        if (guard != null && guard.needsExitReconciliation()) {
+                            guard.reconcileWithExitRecords(currentPid, StoreCrashGuard.collectExitRecords(context))
+                        }
+                        if (runDiagnostic) startDiagnostic(context)
+                    }
+                },
+            ),
+        )
     }
 
     private fun installSessionStatePreservation(hostPackage: String) {
@@ -241,7 +260,7 @@ class StoreHook : XposedModule() {
 
     private fun installFrameworkIndicator(loader: ClassLoader?): Boolean {
         return try {
-            // Vector loads module code separately from the settings app's classes.
+            // Vector はモジュールのコードと設定アプリのクラスを別々に読み込む。
             val activity = ModernHook.findClass(MainActivity::class.java.name, loader)
             activity.getField("frameworkInjected").setBoolean(null, true)
             ModernHook.log("UI_INDICATOR_READY")
@@ -410,7 +429,7 @@ class StoreHook : XposedModule() {
             return if (changed) copy else value
         }
         if (value != null && value.javaClass.name in packageListTypes) {
-            // Android 17 also uses a typed PackageInfoList subclass at the Binder boundary.
+            // Android 17 では Binder 境界で型付きの PackageInfoList サブクラスも使われる。
             val type = value.javaClass
             val getList = type.getMethod("getList")
             if (Modifier.isStatic(getList.modifiers) || getList.returnType != List::class.java) return value
@@ -425,7 +444,7 @@ class StoreHook : XposedModule() {
         return value
     }
 
-    /* Read-only checks through exactly the PackageManager API used by stores. */
+    /* ストアと同じ PackageManager API で読み取り専用の確認を行う。 */
     private fun diagnose(context: Context) {
         try {
             var deepCount: Int = 0

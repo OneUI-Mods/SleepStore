@@ -1,9 +1,12 @@
 package net.ryuya_dev.sleepstore
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -21,7 +24,7 @@ import java.util.concurrent.TimeUnit
  *
  * ホストの DE ストレージ専用サブディレクトリ（sleepstore_guard/guard_<process>.properties）へ
  * FileChannel.lock()＋fd.sync()＋原子リネームで起動状態を保存し、ホストの filesDir 自体の権限は変更しない。
- * 600 秒以内に 3 回連続で健全化（起動 15 秒後の healthy()）前に終了した場合はフック登録を抑止する。
+ * 終了履歴で前回のクラッシュを判定し、理由が不明な場合のみ健全化前の終了を失敗とみなす。
  * モジュール版・ストア版・Build.FINGERPRINT 更新および RemotePreferences の resetEpoch 更新で自動解除する。
  */
 internal class StoreCrashGuard(
@@ -39,6 +42,25 @@ internal class StoreCrashGuard(
     internal val stateFile: File = File(guardDir, "guard_$sanitizedProcess.properties")
     internal val lockFile: File = File(guardDir, "guard_$sanitizedProcess.lock")
 
+    internal data class ExitRecord(
+        val pid: Int,
+        val reason: Int,
+        val importance: Int,
+        val timestampMs: Long,
+    )
+
+    private data class PendingReconcile(
+        val previousPid: Int,
+        val countedAsFailure: Boolean,
+        val previousConsecutiveFailures: Int,
+        val previousLastExitTimestamp: Long,
+        val currentPid: Int,
+        val provisionalBlock: Boolean,
+    )
+
+    @Volatile
+    private var pendingReconcile: PendingReconcile? = null
+
     /** 永続化されるストアプロセス別クラッシュ保護状態。 */
     internal data class GuardState(
         val moduleVersion: Int,
@@ -50,6 +72,8 @@ internal class StoreCrashGuard(
         val lastAttemptMs: Long,
         val blocked: Boolean,
         val lastHealthyMs: Long,
+        val lastPid: Int = UNKNOWN_PID,
+        val lastExitTimestamp: Long = 0L,
     )
 
     /**
@@ -58,7 +82,13 @@ internal class StoreCrashGuard(
      * @param remoteResetEpoch RemotePreferences から読み取った手動リセット世代番号。
      * @return フック登録を許可する場合は true、保護発動中により抑止する場合は false。
      */
-    fun beginAttempt(remoteResetEpoch: Long = 0L): Boolean = withExclusiveLock(defaultValue = true) {
+    fun beginAttempt(
+        remoteResetEpoch: Long = 0L,
+        currentPid: Int = UNKNOWN_PID,
+        exits: List<ExitRecord> = emptyList(),
+        exitsAvailable: Boolean = true,
+    ): Boolean = withExclusiveLock(defaultValue = true) {
+        pendingReconcile = null
         val now = clock()
         val previous = readStateLocked()
         val moduleChanged = previous != null && previous.moduleVersion != moduleVersion
@@ -78,6 +108,8 @@ internal class StoreCrashGuard(
                 lastAttemptMs = now,
                 blocked = false,
                 lastHealthyMs = 0L,
+                lastPid = currentPid,
+                lastExitTimestamp = exits.maxOfOrNull { it.timestampMs } ?: 0L,
             )
             writeStateLocked(fresh)
             return@withExclusiveLock true
@@ -87,50 +119,110 @@ internal class StoreCrashGuard(
             return@withExclusiveLock false
         }
 
-        if (previous.pending) {
-            val withinWindow = now >= previous.lastAttemptMs && (now - previous.lastAttemptMs) <= windowMs
-            val nextFailures = if (withinWindow) previous.consecutiveFailures + 1 else 0
-            if (nextFailures >= maxConsecutiveFailures) {
-                val blockedState = previous.copy(
-                    resetEpoch = effectiveEpoch,
-                    pending = false,
-                    consecutiveFailures = nextFailures,
-                    lastAttemptMs = now,
-                    blocked = true,
-                )
-                writeStateLocked(blockedState)
-                warnLogger(
-                    "STORE_CRASH_GUARD_BLOCKED process=$sanitizedProcess failures=$nextFailures version=$moduleVersion",
-                    null,
-                )
-                return@withExclusiveLock false
-            }
-            val retryState = previous.copy(
-                resetEpoch = effectiveEpoch,
-                pending = true,
-                consecutiveFailures = nextFailures,
-                lastAttemptMs = now,
-                blocked = false,
-            )
-            writeStateLocked(retryState)
+        if (currentPid > 0 && previous.lastPid == currentPid) {
+            writeStateLocked(previous.copy(pending = true, lastAttemptMs = now))
             return@withExclusiveLock true
         }
 
-        val nextAttempt = previous.copy(
-            resetEpoch = effectiveEpoch,
-            pending = true,
-            lastAttemptMs = now,
-            blocked = false,
+        val newerExits = exits.filter { it.timestampMs > previous.lastExitTimestamp }
+        val prevExit = newerExits.latestForPid(previous.lastPid)
+        val withinWindow = isWithinWindow(previous.lastAttemptMs, now)
+        val countedAsFailure = when {
+            prevExit != null && isCrashExit(prevExit) -> isRecentCrash(prevExit, now)
+            prevExit != null && isBenignExit(prevExit) -> false
+            else -> previous.pending && withinWindow
+        }
+        val priorFailures = if (withinWindow) previous.consecutiveFailures else 0
+        val failures = if (countedAsFailure) priorFailures + 1 else priorFailures
+        val blocked = failures >= maxConsecutiveFailures
+        if (prevExit == null && !exitsAvailable && currentPid > 0 && previous.lastPid > 0) {
+            pendingReconcile = PendingReconcile(
+                previousPid = previous.lastPid,
+                countedAsFailure = countedAsFailure,
+                previousConsecutiveFailures = previous.consecutiveFailures,
+                previousLastExitTimestamp = previous.lastExitTimestamp,
+                currentPid = currentPid,
+                provisionalBlock = blocked,
+            )
+        }
+        writeStateLocked(
+            previous.copy(
+                pending = !blocked,
+                consecutiveFailures = failures,
+                lastAttemptMs = now,
+                blocked = blocked,
+                lastPid = currentPid,
+                lastExitTimestamp = newerExits.maxOfOrNull { it.timestampMs } ?: previous.lastExitTimestamp,
+            ),
         )
-        writeStateLocked(nextAttempt)
-        true
+        if (blocked) logBlocked(failures)
+        !blocked
+    }
+
+    private fun List<ExitRecord>.latestForPid(pid: Int): ExitRecord? =
+        if (pid > 0) filter { it.pid == pid }.maxByOrNull { it.timestampMs } else null
+
+    private fun isWithinWindow(timestampMs: Long, now: Long): Boolean =
+        now >= timestampMs && now - timestampMs <= windowMs
+
+    private fun isRecentCrash(record: ExitRecord, now: Long): Boolean =
+        isWithinWindow(record.timestampMs.takeIf { it in 1L..now } ?: now, now)
+
+    private fun logBlocked(failures: Int) {
+        warnLogger(
+            "STORE_CRASH_GUARD_BLOCKED process=$sanitizedProcess failures=$failures version=$moduleVersion",
+            null,
+        )
+    }
+
+    fun needsExitReconciliation(): Boolean = pendingReconcile != null
+
+    fun hasProvisionalBlock(): Boolean = pendingReconcile?.provisionalBlock == true
+
+    /** 起動時に終了履歴を取得できなかった場合だけ、Application.attach 後に前回の終了理由を反映する。 */
+    fun reconcileWithExitRecords(currentPid: Int, exits: List<ExitRecord>) {
+        withExclusiveLock(defaultValue = Unit) {
+            val attempt = pendingReconcile ?: return@withExclusiveLock
+            if (attempt.currentPid != currentPid) return@withExclusiveLock
+            pendingReconcile = null
+            val state = readStateLocked() ?: return@withExclusiveLock
+            if (state.lastPid != currentPid || state.blocked != attempt.provisionalBlock) return@withExclusiveLock
+
+            val newerExits = exits.filter { it.timestampMs > attempt.previousLastExitTimestamp }
+            val timestamp = newerExits.maxOfOrNull { it.timestampMs } ?: return@withExclusiveLock
+            if (timestamp <= state.lastExitTimestamp) return@withExclusiveLock
+            val prevExit = newerExits.latestForPid(attempt.previousPid)
+            val failures = when {
+                prevExit == null -> state.consecutiveFailures
+                attempt.countedAsFailure && isBenignExit(prevExit) -> {
+                    // 暫定ブロック時も進行中フラグは落ちているので、健全化済みの場合と区別する。
+                    if (state.pending || attempt.provisionalBlock) attempt.previousConsecutiveFailures else 0
+                }
+                !attempt.countedAsFailure && isCrashExit(prevExit) && isRecentCrash(prevExit, clock()) ->
+                    state.consecutiveFailures + 1
+                else -> state.consecutiveFailures
+            }
+            val blocked = failures >= maxConsecutiveFailures
+            writeStateLocked(
+                state.copy(
+                    pending = state.pending && !blocked,
+                    consecutiveFailures = failures,
+                    blocked = blocked,
+                    lastExitTimestamp = timestamp,
+                ),
+            )
+            if (blocked && !state.blocked) logBlocked(failures)
+        }
     }
 
     /** 起動 15 秒経過しストアアプリが安定稼働したことを記録する。 */
-    fun healthy() {
+    fun healthy(currentPid: Int = UNKNOWN_PID) {
         withExclusiveLock(defaultValue = Unit) {
             val now = clock()
             val previous = readStateLocked()
+            // 別の起動のタイマーや遅延判定後のタイマーでブロックを解除しない。
+            if (previous?.blocked == true) return@withExclusiveLock
+            if (currentPid > 0 && previous != null && previous.lastPid != currentPid) return@withExclusiveLock
             val next = GuardState(
                 moduleVersion = moduleVersion,
                 storeVersion = storeVersion,
@@ -141,6 +233,8 @@ internal class StoreCrashGuard(
                 lastAttemptMs = previous?.lastAttemptMs ?: now,
                 blocked = false,
                 lastHealthyMs = now,
+                lastPid = previous?.lastPid ?: UNKNOWN_PID,
+                lastExitTimestamp = previous?.lastExitTimestamp ?: 0L,
             )
             writeStateLocked(next)
         }
@@ -198,6 +292,8 @@ internal class StoreCrashGuard(
                 lastAttemptMs = props.getProperty(PROP_LAST_ATTEMPT_MS)?.toLongOrNull() ?: 0L,
                 blocked = props.getProperty(PROP_BLOCKED)?.toBooleanStrictOrNull() ?: false,
                 lastHealthyMs = props.getProperty(PROP_LAST_HEALTHY_MS)?.toLongOrNull() ?: 0L,
+                lastPid = props.getProperty(PROP_LAST_PID)?.toIntOrNull() ?: UNKNOWN_PID,
+                lastExitTimestamp = props.getProperty(PROP_LAST_EXIT_TIMESTAMP)?.toLongOrNull() ?: 0L,
             )
         } catch (error: Throwable) {
             warnLogger("STORE_CRASH_GUARD_READ_FAILED path=${stateFile.path}", error)
@@ -218,6 +314,8 @@ internal class StoreCrashGuard(
                 setProperty(PROP_LAST_ATTEMPT_MS, state.lastAttemptMs.toString())
                 setProperty(PROP_BLOCKED, state.blocked.toString())
                 setProperty(PROP_LAST_HEALTHY_MS, state.lastHealthyMs.toString())
+                setProperty(PROP_LAST_PID, state.lastPid.toString())
+                setProperty(PROP_LAST_EXIT_TIMESTAMP, state.lastExitTimestamp.toString())
             }
             FileOutputStream(temp).use { out ->
                 props.store(out, "SleepStore StoreCrashGuard")
@@ -235,6 +333,8 @@ internal class StoreCrashGuard(
     }
 
     companion object {
+        const val UNKNOWN_PID = -1
+        private const val EXIT_HISTORY_LIMIT = 16
         private const val TAG = "SleepStore"
         const val SUBDIR_NAME = "sleepstore_guard"
         const val REMOTE_GROUP = "crash_guard"
@@ -253,6 +353,8 @@ internal class StoreCrashGuard(
         private const val PROP_LAST_ATTEMPT_MS = "last_attempt_ms"
         private const val PROP_BLOCKED = "blocked"
         private const val PROP_LAST_HEALTHY_MS = "last_healthy_ms"
+        private const val PROP_LAST_PID = "last_pid"
+        private const val PROP_LAST_EXIT_TIMESTAMP = "last_exit_timestamp"
 
         private val inProcessLocks = ConcurrentHashMap<String, Any>()
         private val timerLock = Any()
@@ -263,6 +365,74 @@ internal class StoreCrashGuard(
             Executors.newSingleThreadScheduledExecutor { task ->
                 Thread(task, "SleepStore-guard").apply { isDaemon = true }
             }
+        }
+
+        fun resolveCurrentContext(): Context? {
+            fun applicationFrom(className: String, methodName: String): Context? = runCatching {
+                Class.forName(className).getMethod(methodName).invoke(null) as? Context
+            }.getOrNull()
+
+            return applicationFrom("android.app.ActivityThread", "currentApplication")
+                ?: applicationFrom("android.app.AppGlobals", "getInitialApplication")
+        }
+
+        private fun ApplicationExitInfo.toExitRecord() = ExitRecord(pid, reason, importance, timestamp)
+
+        private fun publicExitRecords(context: Context, packageName: String): List<ExitRecord>? =
+            context.getSystemService(ActivityManager::class.java)
+                ?.getHistoricalProcessExitReasons(packageName, 0, EXIT_HISTORY_LIMIT)
+                ?.map { it.toExitRecord() }
+
+        /** Application.attach で受け取ったコンテキストから公開 API だけで再取得する。 */
+        fun collectExitRecords(context: Context): List<ExitRecord> = runCatching {
+            publicExitRecords(context, context.packageName)
+        }.getOrNull().orEmpty()
+
+        /** 取得失敗は null、取得に成功して履歴がない場合は空リストを返す。 */
+        fun collectExitRecordsForPackage(packageName: String, context: Context? = null): List<ExitRecord>? =
+            runCatching {
+                val current = context ?: resolveCurrentContext()
+                if (current != null) return@runCatching publicExitRecords(current, packageName)
+
+                // Application.attach より前はコンテキストが存在しないため、システムサービスに直接問い合わせる。
+                val service = ActivityManager::class.java.getMethod("getService").invoke(null)
+                val history = Class.forName("android.app.IActivityManager").getMethod(
+                    "getHistoricalProcessExitReasons",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+                val slice = history.invoke(service, packageName, 0, EXIT_HISTORY_LIMIT, Process.myUid() / 100000)
+                    ?: return@runCatching null
+                val getList = slice.javaClass.getMethod("getList").apply { isAccessible = true }
+                val records = getList.invoke(slice) as List<*>
+                records.map { (it as ApplicationExitInfo).toExitRecord() }
+            }.getOrNull()
+
+        internal fun isCrashExit(record: ExitRecord): Boolean = when (record.reason) {
+            ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> true
+            ApplicationExitInfo.REASON_ANR ->
+                record.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+            else -> false
+        }
+
+        internal fun isBenignExit(record: ExitRecord): Boolean = when (record.reason) {
+            ApplicationExitInfo.REASON_EXIT_SELF,
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            ApplicationExitInfo.REASON_USER_REQUESTED,
+            ApplicationExitInfo.REASON_USER_STOPPED,
+            ApplicationExitInfo.REASON_DEPENDENCY_DIED,
+            ApplicationExitInfo.REASON_PERMISSION_CHANGE,
+            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+            ApplicationExitInfo.REASON_OTHER,
+            ApplicationExitInfo.REASON_FREEZER,
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> true
+            ApplicationExitInfo.REASON_ANR ->
+                record.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+            else -> false
         }
 
         /** ホストアプリの ApplicationInfo から DE ストレージ専用サブディレクトリを解決する。 */
