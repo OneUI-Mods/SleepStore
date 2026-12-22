@@ -8,6 +8,8 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardState
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -133,8 +135,7 @@ internal class StoreCrashGuard(
             else -> previous.pending && withinWindow
         }
         val priorFailures = if (withinWindow) previous.consecutiveFailures else 0
-        val failures = if (countedAsFailure) priorFailures + 1 else priorFailures
-        val blocked = failures >= maxConsecutiveFailures
+        val (failures, blocked) = evaluateFailures(previous, priorFailures, countedAsFailure, now, effectiveEpoch)
         if (prevExit == null && !exitsAvailable && currentPid > 0 && previous.lastPid > 0) {
             pendingReconcile = PendingReconcile(
                 previousPid = previous.lastPid,
@@ -157,6 +158,39 @@ internal class StoreCrashGuard(
         )
         if (blocked) logBlocked(failures)
         !blocked
+    }
+
+    private fun scopeSignature(): String = "$fingerprint|$storeVersion"
+
+    private fun evaluateFailures(
+        previous: GuardState,
+        priorFailures: Int,
+        countedAsFailure: Boolean,
+        now: Long,
+        effectiveEpoch: Long = previous.resetEpoch,
+    ): Pair<Int, Boolean> {
+        if (!countedAsFailure) return priorFailures to (priorFailures >= maxConsecutiveFailures)
+
+        val signature = scopeSignature()
+        val (_, next) = CrashGuardPolicy.evaluateBegin(
+            CrashGuardState(
+                moduleVersion = moduleVersion,
+                scopeSignature = signature,
+                strikes = priorFailures,
+                disabled = previous.blocked,
+                resetEpoch = previous.resetEpoch,
+                lastAttemptAtMs = previous.lastAttemptMs,
+                windowStartAtMs = previous.lastAttemptMs,
+            ),
+            moduleVersion = moduleVersion,
+            scopeSignature = signature,
+            resetEpoch = effectiveEpoch,
+            nowMs = now,
+            maxStrikes = maxConsecutiveFailures,
+            strikeWindowMs = windowMs,
+        )
+        // 前回の失敗を数えるため、上限に達したら今回の起動からフックを止める。
+        return next.strikes to next.disabled
     }
 
     private fun List<ExitRecord>.latestForPid(pid: Int): ExitRecord? =
@@ -192,17 +226,16 @@ internal class StoreCrashGuard(
             val timestamp = newerExits.maxOfOrNull { it.timestampMs } ?: return@withExclusiveLock
             if (timestamp <= state.lastExitTimestamp) return@withExclusiveLock
             val prevExit = newerExits.latestForPid(attempt.previousPid)
-            val failures = when {
-                prevExit == null -> state.consecutiveFailures
-                attempt.countedAsFailure && isBenignExit(prevExit) -> {
-                    // 暫定ブロック時も進行中フラグは落ちているので、健全化済みの場合と区別する。
-                    if (state.pending || attempt.provisionalBlock) attempt.previousConsecutiveFailures else 0
-                }
-                !attempt.countedAsFailure && isCrashExit(prevExit) && isRecentCrash(prevExit, clock()) ->
-                    state.consecutiveFailures + 1
-                else -> state.consecutiveFailures
+            val priorFailures = if (prevExit != null && attempt.countedAsFailure && isBenignExit(prevExit)) {
+                // 暫定ブロック時も進行中フラグは落ちているので、健全化済みの場合と区別する。
+                if (state.pending || attempt.provisionalBlock) attempt.previousConsecutiveFailures else 0
+            } else {
+                state.consecutiveFailures
             }
-            val blocked = failures >= maxConsecutiveFailures
+            val missedCrash = prevExit != null && !attempt.countedAsFailure &&
+                isCrashExit(prevExit) && isRecentCrash(prevExit, clock())
+            // 起動時に時間窓を適用済みなので、再判定までの遅延で失敗数を失わないよう起動時刻を使う。
+            val (failures, blocked) = evaluateFailures(state, priorFailures, missedCrash, state.lastAttemptMs)
             writeStateLocked(
                 state.copy(
                     pending = state.pending && !blocked,
@@ -223,15 +256,16 @@ internal class StoreCrashGuard(
             // 別の起動のタイマーや遅延判定後のタイマーでブロックを解除しない。
             if (previous?.blocked == true) return@withExclusiveLock
             if (currentPid > 0 && previous != null && previous.lastPid != currentPid) return@withExclusiveLock
+            val clean = CrashGuardPolicy.evaluateHealthy(moduleVersion, scopeSignature(), previous?.resetEpoch ?: 0L)
             val next = GuardState(
                 moduleVersion = moduleVersion,
                 storeVersion = storeVersion,
                 fingerprint = fingerprint,
-                resetEpoch = previous?.resetEpoch ?: 0L,
+                resetEpoch = clean.resetEpoch,
                 pending = false,
-                consecutiveFailures = 0,
+                consecutiveFailures = clean.strikes,
                 lastAttemptMs = previous?.lastAttemptMs ?: now,
-                blocked = false,
+                blocked = clean.disabled,
                 lastHealthyMs = now,
                 lastPid = previous?.lastPid ?: UNKNOWN_PID,
                 lastExitTimestamp = previous?.lastExitTimestamp ?: 0L,
@@ -340,8 +374,8 @@ internal class StoreCrashGuard(
         const val REMOTE_GROUP = "crash_guard"
         const val LOCAL_PREFS_NAME = "crash_guard_control"
         const val KEY_RESET_EPOCH = "reset_epoch"
-        const val WINDOW_MS = 600_000L
-        const val MAX_CONSECUTIVE_FAILURES = 3
+        const val WINDOW_MS = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
+        const val MAX_CONSECUTIVE_FAILURES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
         const val HEALTHY_DELAY_MS = 15_000L
 
         private const val PROP_MODULE_VERSION = "module_version"

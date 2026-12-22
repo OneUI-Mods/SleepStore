@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Parcel
 import android.os.Process
+import dev.ryuya.xposedkit.AutoDeoptSession
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -40,6 +41,7 @@ class StoreHook : XposedModule() {
     private var activeGuard: StoreCrashGuard? = null
     private var diagnostic: Thread? = null
     private var retiring = false
+    @Volatile private var deoptSession: AutoDeoptSession? = null
     @Volatile private var packageListTypes: Set<String> = PACKAGE_LIST_TYPES
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
@@ -70,6 +72,8 @@ class StoreHook : XposedModule() {
         val pkg = hostPackage ?: return false
         val loader = hostLoader ?: return false
         if (diagnostic?.isAlive == true) return false
+        deoptSession?.retire()
+        deoptSession = null
         // ホットリロード前に旧タイマーを解除し、意図的な再読込がクラッシュとして誤計上されないようにする。
         StoreCrashGuard.cancelScheduledHealthy()
         activeGuard?.clearPending()
@@ -87,15 +91,16 @@ class StoreHook : XposedModule() {
         if (!installForPackage(pkg, loader, appInfo, coldStart = false)) return
         param.oldHookHandles.forEach { it.unhook() }
         ModernHook.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
-        if (process == pkg && pkg != BuildConfig.APPLICATION_ID) {
-            // Application.attach は実行済みのため、メインプロセスだけで再診断する。
-            val application = runCatching {
-                ModernHook.findClass("android.app.AppGlobals", null)
-                    .getMethod("getInitialApplication")
-                    .invoke(null) as? Application
-            }.onFailure { ModernHook.log("CHECK_ERROR package=$pkg reason=$it") }.getOrNull()
-            if (application != null && application.packageName == pkg) startDiagnostic(application)
-        }
+        if (pkg == BuildConfig.APPLICATION_ID) return
+        // Application.attach は実行済みのため、各プロセスでコンテキストを取得し、メインプロセスだけで再診断する。
+        val application = runCatching {
+            ModernHook.findClass("android.app.AppGlobals", null)
+                .getMethod("getInitialApplication")
+                .invoke(null) as? Application
+        }.onFailure { ModernHook.log("CHECK_ERROR package=$pkg reason=$it") }.getOrNull()
+        val context = application ?: StoreCrashGuard.resolveCurrentContext()
+        if (context != null) deoptSession?.scheduleCallGraph(context)
+        if (process == pkg && application?.packageName == pkg) startDiagnostic(application)
     }
 
     private fun installForPackage(
@@ -165,6 +170,16 @@ class StoreHook : XposedModule() {
                 guard = candidateGuard
             }
 
+            deoptSession?.retire()
+            val session = AutoDeoptSession(
+                module = this,
+                loader = loader,
+                moduleInfo = runCatching { moduleApplicationInfo }.getOrNull(),
+                moduleVersion = BuildConfig.VERSION_CODE,
+                feature = "sleepstore_hooks",
+                logTag = "SleepStore",
+            )
+            deoptSession = session
             install(ModernHook.findClass(pmDex?.appPackageManagerClass ?: "android.app.ApplicationPackageManager", null))
             install(remote!!.javaClass)
             installSessionStatePreservation(pkg)
@@ -192,11 +207,11 @@ class StoreHook : XposedModule() {
     }
 
     private fun hookApplicationAttach(guard: StoreCrashGuard?, currentPid: Int, runDiagnostic: Boolean) {
+        val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
+        attach.isAccessible = true
         hooks.add(
-            ModernHook.findAndHookMethod(
-                Application::class.java,
-                "attach",
-                Context::class.java,
+            ModernHook.hookMethod(
+                attach,
                 object : ModernHook.Callback() {
                     override fun afterHookedMethod(param: ModernHook.Param) {
                         if (param.hasThrowable()) return
@@ -204,11 +219,18 @@ class StoreHook : XposedModule() {
                         if (guard != null && guard.needsExitReconciliation()) {
                             guard.reconcileWithExitRecords(currentPid, StoreCrashGuard.collectExitRecords(context))
                         }
-                        if (runDiagnostic) startDiagnostic(context)
+                        if (runDiagnostic) {
+                            deoptSession?.scheduleCallGraph(context)
+                            startDiagnostic(context)
+                        }
                     }
                 },
             ),
         )
+        if (runDiagnostic) {
+            deoptSession?.record(attach)
+            deoptSession?.deoptimizeClassesSync(Application::class.java)
+        }
     }
 
     private fun installSessionStatePreservation(hostPackage: String) {
@@ -222,14 +244,17 @@ class StoreHook : XposedModule() {
             val packageName = params.getField("appPackageName")
             val persistSetting = params.getField("applicationEnabledSettingPersistent")
             val copy = params.getMethod("copy")
+            val createSession = installer.getDeclaredMethod(
+                "createSession",
+                params,
+                String::class.java,
+                String::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            createSession.isAccessible = true
             hooks.add(
-                ModernHook.findAndHookMethod(
-                    installer,
-                    "createSession",
-                    params,
-                    String::class.java,
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
+                ModernHook.hookMethod(
+                    createSession,
                     object : ModernHook.Callback() {
                         override fun beforeHookedMethod(param: ModernHook.Param) {
                             val original = param.args[0] as? PackageInstaller.SessionParams ?: return
@@ -246,6 +271,8 @@ class StoreHook : XposedModule() {
                     },
                 ),
             )
+            deoptSession?.record(createSession)
+            deoptSession?.deoptimizeClassesSync(installer)
             ModernHook.log("SESSION_STATE_PRESERVATION_READY package=$hostPackage")
         } catch (error: Exception) {
             ModernHook.log("SESSION_STATE_PRESERVATION_UNAVAILABLE package=$hostPackage reason=$error")
@@ -355,7 +382,9 @@ class StoreHook : XposedModule() {
                     )
                 )
             }
+            deoptSession?.record(method)
         }
+        deoptSession?.deoptimizeClassesSync(type)
     }
 
     private fun stateRead(name: String, result: Class<*>): Method =
@@ -492,6 +521,8 @@ class StoreHook : XposedModule() {
     }
 
     private fun unhookAll() {
+        deoptSession?.retire()
+        deoptSession = null
         for (hook in hooks) {
             try {
                 hook!!.unhook()
