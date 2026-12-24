@@ -10,12 +10,16 @@ import android.os.Build
 import android.os.Parcel
 import android.os.Process
 import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.HookTransaction
+import dev.ryuya.xposedkit.HotReloadGate
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
-import java.lang.Boolean as JavaBoolean
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -24,13 +28,16 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayList
 import java.util.HashSet
 import kotlin.jvm.JvmStatic
-import kotlin.math.log
 import org.json.JSONObject
 
 /* フレームワークの指定範囲内でのみ動作し、PM や MARs の状態を書き換えない。 */
 class StoreHook : XposedModule() {
-    private val hooks: MutableList<ModernHook.Handle?> = ArrayList<ModernHook.Handle?>()
-    private val hooked: MutableSet<Method?> = HashSet<Method?>()
+    private val pendingOldHooks = PendingOldHooks { error ->
+        ModernHook.log("OLD_HOOK_UNHOOK_ERROR reason=$error")
+    }
+    private val hotReloadGate = HotReloadGate { error ->
+        ModernHook.log("HOT_RELOAD_RETIRE_ERROR reason=$error")
+    }
     private var remote: Any? = null
     private var rawState: Method? = null
     private var rawAuto: Method? = null
@@ -40,7 +47,6 @@ class StoreHook : XposedModule() {
     private var hostAppInfo: ApplicationInfo? = null
     private var activeGuard: StoreCrashGuard? = null
     private var diagnostic: Thread? = null
-    private var retiring = false
     @Volatile private var deoptSession: AutoDeoptSession? = null
     @Volatile private var packageListTypes: Set<String> = PACKAGE_LIST_TYPES
 
@@ -58,11 +64,11 @@ class StoreHook : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (!param.isFirstPackage()) return
+        if (!isEligibleStoreProcess(param.packageName, process, param.isFirstPackage)) return
         installForPackage(
-            param.getPackageName(),
-            param.getClassLoader(),
-            param.getApplicationInfo(),
+            param.packageName,
+            param.classLoader,
+            param.applicationInfo,
             coldStart = true,
         )
     }
@@ -72,24 +78,18 @@ class StoreHook : XposedModule() {
         val pkg = hostPackage ?: return false
         val loader = hostLoader ?: return false
         if (diagnostic?.isAlive == true) return false
-        deoptSession?.retire()
-        deoptSession = null
-        // ホットリロード前に旧タイマーを解除し、意図的な再読込がクラッシュとして誤計上されないようにする。
-        StoreCrashGuard.cancelScheduledHealthy()
-        activeGuard?.clearPending()
-        param.setSavedInstanceState(arrayOf<Any?>(pkg, loader, hostAppInfo))
-        retiring = true
-        return true
+        return hotReloadGate.tryRetire {
+            param.setSavedInstanceState(arrayOf<Any?>(pkg, loader, hostAppInfo))
+        }
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
-        onModuleLoaded(param)
-        val state = param.savedInstanceState as? Array<*> ?: return
-        val pkg = state.getOrNull(0) as? String ?: return
-        val loader = state.getOrNull(1) as? ClassLoader ?: return
-        val appInfo = state.getOrNull(2) as? ApplicationInfo
-        if (!installForPackage(pkg, loader, appInfo, coldStart = false)) return
-        param.oldHookHandles.forEach { it.unhook() }
+        val pkg = runHotReloadTransition(
+            oldHandles = param.oldHookHandles,
+            attachModule = { onModuleLoaded(param) },
+            readSavedInstanceState = { param.savedInstanceState },
+            install = { name, loader, appInfo -> installForPackage(name, loader, appInfo, coldStart = false) },
+        ) ?: return
         ModernHook.log("ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
         if (pkg == BuildConfig.APPLICATION_ID) return
         // Application.attach は実行済みのため、各プロセスでコンテキストを取得し、メインプロセスだけで再診断する。
@@ -103,44 +103,67 @@ class StoreHook : XposedModule() {
         if (process == pkg && application?.packageName == pkg) startDiagnostic(application)
     }
 
+    /** 保存状態の取得から新世代の登録までを保護し、診断に進む前に必ず旧フックを解放する。 */
+    internal fun runHotReloadTransition(
+        oldHandles: Collection<XposedInterface.HookHandle>,
+        attachModule: () -> Unit,
+        readSavedInstanceState: () -> Any?,
+        install: (String, ClassLoader, ApplicationInfo?) -> Boolean,
+    ): String? {
+        pendingOldHooks.track(oldHandles)
+        return pendingOldHooks.unhookAfter {
+            attachModule()
+            val state = readSavedInstanceState() as? Array<*> ?: return@unhookAfter null
+            if (state.size < 3) return@unhookAfter null
+            val pkg = state[0] as? String ?: return@unhookAfter null
+            val loader = state[1] as? ClassLoader ?: return@unhookAfter null
+            val appInfo = state[2]
+            if (appInfo !is ApplicationInfo?) return@unhookAfter null
+            if (install(pkg, loader, appInfo)) pkg else null
+        }
+    }
+
     private fun installForPackage(
         pkg: String,
         loader: ClassLoader,
         appInfo: ApplicationInfo?,
         coldStart: Boolean,
     ): Boolean {
-        if (BuildConfig.APPLICATION_ID.equals(pkg)) {
+        // ホットリロードは onPackageReady を経由しないため、ここでも対象外のプロセスを弾く。
+        if (ProcessGuards.isIsolatedProcess() || ProcessGuards.isSystemProcess(process)) return false
+        if (pkg in EXCLUDED) return false
+        if (pkg == BuildConfig.APPLICATION_ID) {
             if (!installFrameworkIndicator(loader)) return false
             hostPackage = pkg
             hostLoader = loader
             hostAppInfo = appInfo
+            hotReloadGate.track()
             return true
         }
-        // Vector / LSPosed のスコープ設定を許可リストとし、システム側のポリシー保持プロセスは対象外にする。
-        if (StoreHook.EXCLUDED!!.contains(pkg) || "system_server" == process) return false
         // メーカー名縛りは撤廃し、SDK 条件とフレームワーク契約（isPackageAutoDisabled 等）の一致で判定する。
         if (!Eligibility.isSdkSupported(Build.VERSION.SDK_INT)) {
             ModernHook.log("UNSUPPORTED package=$pkg sdk=${Build.VERSION.SDK_INT}")
             return false
         }
         val currentPid = Process.myPid()
-        var guard: StoreCrashGuard? = null
+        val appPackageManagerClass: String
+        val guard: StoreCrashGuard?
         try {
             DexFeatureCache.configureRemote(
                 runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
             )
             val pmDex = SleepStoreDexResolvers.resolvePmVisibility()
+            appPackageManagerClass = pmDex?.appPackageManagerClass ?: "android.app.ApplicationPackageManager"
             if (pmDex != null && pmDex.listWrapperClasses.isNotEmpty()) {
                 packageListTypes = pmDex.listWrapperClasses
             }
             val globals = ModernHook.findClass(pmDex?.appGlobalsClass ?: "android.app.AppGlobals", null)
-            remote = StoreHook.invoke(globals!!.getDeclaredMethod("getPackageManager"), null)
+            remote = StoreHook.invoke(globals.getDeclaredMethod("getPackageManager"), null)
             rawState = stateRead("getApplicationEnabledSetting", Int::class.javaPrimitiveType!!)
             rawAuto = stateRead("isPackageAutoDisabled", Boolean::class.javaPrimitiveType!!)
 
             // 対象契約の一致確認後にストアアプリ向け CrashGuard を検査し、連続クラッシュ時はフックを抑止する。
-            val guardDir = StoreCrashGuard.guardDirectoryFor(appInfo)
-            if (guardDir != null) {
+            guard = StoreCrashGuard.guardDirectoryFor(appInfo)?.let { guardDir ->
                 val guardRemote = runCatching {
                     getRemotePreferences(StoreCrashGuard.REMOTE_GROUP)
                 }.getOrNull()
@@ -162,14 +185,28 @@ class StoreHook : XposedModule() {
                 if (!allowed) {
                     ModernHook.log("CRASH_GUARD_BLOCKED package=$pkg process=$process resetEpoch=$resetEpoch")
                     if (coldStart && candidateGuard.hasProvisionalBlock()) {
-                        // 暫定ブロック時は終了理由の再判定だけを行い、ストア用フックは次回起動まで保留する。
-                        hookApplicationAttach(candidateGuard, currentPid, runDiagnostic = false)
+                        // 次回起動に備え、終了理由を再判定するフックだけを巻き戻しの対象外にする。
+                        hookApplicationAttach(candidateGuard, currentPid, runDiagnostic = false, tx = null)
                     }
                     return false
                 }
-                guard = candidateGuard
+                candidateGuard
             }
+        } catch (e: Throwable) {
+            ModernHook.log("HOST_DISABLED package=$pkg reason=$e")
+            return false
+        }
 
+        val tx = HookTransaction { error ->
+            ModernHook.log("HOOK_ROLLBACK_ERROR package=$pkg reason=$error")
+        }
+        try {
+            guard?.let { currentGuard ->
+                tx.addCleanup {
+                    StoreCrashGuard.cancelScheduledHealthy()
+                    currentGuard.clearPending()
+                }
+            }
             deoptSession?.retire()
             val session = AutoDeoptSession(
                 module = this,
@@ -180,60 +217,78 @@ class StoreHook : XposedModule() {
                 logTag = "SleepStore",
             )
             deoptSession = session
-            install(ModernHook.findClass(pmDex?.appPackageManagerClass ?: "android.app.ApplicationPackageManager", null))
-            install(remote!!.javaClass)
-            installSessionStatePreservation(pkg)
-            ModernHook.log(
-                "HOOK_READY package=" + pkg + " process=" + process + " methods=" + hooked.size
-            )
-            if (coldStart) hookApplicationAttach(guard, currentPid, runDiagnostic = true)
+            val retireSession: () -> Unit = {
+                session.retire()
+                if (deoptSession === session) deoptSession = null
+            }
+            tx.addCleanup(retireSession)
+
+            val hooked = HashSet<Method>()
+            install(ModernHook.findClass(appPackageManagerClass, null), hooked, tx)
+            install(requireNotNull(remote).javaClass, hooked, tx)
+            installSessionStatePreservation(pkg, tx)
+            if (coldStart) hookApplicationAttach(guard, currentPid, runDiagnostic = true, tx = tx)
+            ModernHook.log("HOOK_READY package=$pkg process=$process methods=${hooked.size}")
+
+            tx.commit()
             hostPackage = pkg
             hostLoader = loader
             hostAppInfo = appInfo
             activeGuard = guard
+            hotReloadGate.track()
+            hotReloadGate.addRetireAction(retireSession)
+            hotReloadGate.addRetireAction {
+                // 意図的な再読込をクラッシュとして誤計上しないよう、旧タイマーと起動記録を解除する。
+                StoreCrashGuard.cancelScheduledHealthy()
+                guard?.clearPending()
+                if (activeGuard === guard) activeGuard = null
+            }
             guard?.let { currentGuard ->
                 // 起動 15 秒後にバックグラウンドで健全化を記録する。
                 StoreCrashGuard.scheduleHealthy { currentGuard.healthy(currentPid) }
             }
             return true
         } catch (e: Throwable) {
-            // 契約不一致またはアクセス不可の場合はフックを完全に巻き戻してホストを無傷に保つ。
-            ModernHook.log("HOST_DISABLED package=" + pkg + " reason=" + e)
-            unhookAll()
-            StoreCrashGuard.cancelScheduledHealthy()
-            guard?.clearPending()
+            ModernHook.log("HOST_DISABLED package=$pkg reason=$e")
             return false
+        } finally {
+            tx.rollback()
         }
     }
 
-    private fun hookApplicationAttach(guard: StoreCrashGuard?, currentPid: Int, runDiagnostic: Boolean) {
+    private fun hookApplicationAttach(
+        guard: StoreCrashGuard?,
+        currentPid: Int,
+        runDiagnostic: Boolean,
+        tx: HookTransaction?,
+    ) {
         val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
         attach.isAccessible = true
-        hooks.add(
-            ModernHook.hookMethod(
-                attach,
-                object : ModernHook.Callback() {
-                    override fun afterHookedMethod(param: ModernHook.Param) {
-                        if (param.hasThrowable()) return
-                        val context = param.args[0] as? Context ?: return
-                        if (guard != null && guard.needsExitReconciliation()) {
-                            guard.reconcileWithExitRecords(currentPid, StoreCrashGuard.collectExitRecords(context))
-                        }
-                        if (runDiagnostic) {
-                            deoptSession?.scheduleCallGraph(context)
-                            startDiagnostic(context)
-                        }
+        val handle = ModernHook.hookMethod(
+            attach,
+            object : ModernHook.Callback() {
+                override fun afterHookedMethod(param: ModernHook.Param) {
+                    if (param.hasThrowable()) return
+                    val context = param.args[0] as? Context ?: return
+                    if (guard != null && guard.needsExitReconciliation()) {
+                        guard.reconcileWithExitRecords(currentPid, StoreCrashGuard.collectExitRecords(context))
                     }
-                },
-            ),
+                    if (runDiagnostic) {
+                        deoptSession?.scheduleCallGraph(context)
+                        startDiagnostic(context)
+                    }
+                }
+            },
+            gate = if (tx != null) hotReloadGate else null,
         )
+        tx?.addHook(handle)
         if (runDiagnostic) {
             deoptSession?.record(attach)
             deoptSession?.deoptimizeClassesSync(Application::class.java)
         }
     }
 
-    private fun installSessionStatePreservation(hostPackage: String) {
+    private fun installSessionStatePreservation(hostPackage: String, tx: HookTransaction) {
         try {
             val dex = SleepStoreDexResolvers.resolveSessionPreservation()
             val installer = ModernHook.findClass(
@@ -252,7 +307,7 @@ class StoreHook : XposedModule() {
                 Int::class.javaPrimitiveType,
             )
             createSession.isAccessible = true
-            hooks.add(
+            tx.addHook(
                 ModernHook.hookMethod(
                     createSession,
                     object : ModernHook.Callback() {
@@ -269,6 +324,7 @@ class StoreHook : XposedModule() {
                             ModernHook.log("UPDATE_KEEP_DISABLED package=$target user=$user host=$hostPackage")
                         }
                     },
+                    gate = hotReloadGate,
                 ),
             )
             deoptSession?.record(createSession)
@@ -281,7 +337,7 @@ class StoreHook : XposedModule() {
 
     @Synchronized
     private fun startDiagnostic(context: Context) {
-        if (retiring || diagnostic?.isAlive == true) return
+        if (hotReloadGate.isRetired || diagnostic?.isAlive == true) return
         diagnostic = Thread({ diagnose(context) }, "SleepStore-check").also { it.start() }
     }
 
@@ -298,90 +354,51 @@ class StoreHook : XposedModule() {
         }
     }
 
-    private fun install(type: Class<*>) {
-        for (method in type.getDeclaredMethods()) {
-            val name = method.getName()
-            if (
-                !StoreHook.READS!!.contains(name) &&
-                    (name != "setApplicationEnabledSetting") &&
-                    (name != "getApplicationEnabledSetting") &&
-                    (name != "isPackageAutoDisabled")
-            )
-                continue
-            if (!hooked.add(method)) continue
-            method.setAccessible(true)
-            if (StoreHook.READS!!.contains(name)) {
-                hooks.add(
-                    ModernHook.hookMethod(
-                        method,
-                        object : ModernHook.Callback() {
-                            override fun afterHookedMethod(p: ModernHook.Param) {
-                                if (StoreHook.RAW.get() || p.hasThrowable()) return
-                                try {
-                                    p.setResult(adapt(p.getResult()))
-                                } catch (e: Throwable) {
-                                    ModernHook.log("READ_UNCHANGED method=" + name + " reason=" + e)
-                                }
-                            }
-                        },
-                    )
-                )
-            } else if (name == "setApplicationEnabledSetting") {
-                hooks.add(
-                    ModernHook.hookMethod(
-                        method,
-                        object : ModernHook.Callback() {
-                            override fun beforeHookedMethod(p: ModernHook.Param) {
-                                if (
-                                    StoreHook.RAW.get() || p.args.size < 3 || (p.args[0] !is String)
-                                )
-                                    return
-                                val requested: Int = p.args[1] as Int
-                                val user: Int =
-                                    if (p.args.size >= 5 && p.args[3] is Int) p.args[3] as Int
-                                    else Process.myUid() / 100000
-                                if (
-                                    (requested == 0 || requested == 1) &&
-                                        deep(p.args[0] as String?, user)
-                                ) {
-                                    p.setResult(null)
-                                    ModernHook.log(
-                                        "ENABLE_BLOCKED package=" +
-                                            p.args[0] +
-                                            " process=" +
-                                            process
-                                    )
-                                }
-                            }
-                        },
-                    )
-                )
-            } else {
-                hooks.add(
-                    ModernHook.hookMethod(
-                        method,
-                        object : ModernHook.Callback() {
-                            override fun afterHookedMethod(p: ModernHook.Param) {
-                                if (
-                                    StoreHook.RAW.get() ||
-                                        p.hasThrowable() ||
-                                        p.args.size == 0 ||
-                                        (p.args[0] !is String)
-                                )
-                                    return
-                                val user: Int =
-                                    if (p.args.size > 1 && p.args[1] is Int) p.args[1] as Int
-                                    else Process.myUid() / 100000
-                                if (deep(p.args[0] as String?, user))
-                                    p.setResult(
-                                        if (name == "isPackageAutoDisabled") JavaBoolean.FALSE
-                                        else 0
-                                    )
-                            }
-                        },
-                    )
-                )
+    private fun install(type: Class<*>, hooked: MutableSet<Method>, tx: HookTransaction) {
+        for (method in type.declaredMethods) {
+            val name = method.name
+            val callback = when (name) {
+                in READS -> object : ModernHook.Callback() {
+                    override fun afterHookedMethod(param: ModernHook.Param) {
+                        if (RAW.get() || param.hasThrowable()) return
+                        try {
+                            param.setResult(adapt(param.getResult()))
+                        } catch (e: Throwable) {
+                            ModernHook.log("READ_UNCHANGED method=$name reason=$e")
+                        }
+                    }
+                }
+                "setApplicationEnabledSetting" -> object : ModernHook.Callback() {
+                    override fun beforeHookedMethod(param: ModernHook.Param) {
+                        if (RAW.get() || param.args.size < 3) return
+                        val target = param.args[0] as? String ?: return
+                        val requested = param.args[1] as? Int ?: return
+                        val user = if (param.args.size >= 5 && param.args[3] is Int) {
+                            param.args[3] as Int
+                        } else {
+                            Process.myUid() / 100000
+                        }
+                        if ((requested == 0 || requested == 1) && deep(target, user)) {
+                            param.setResult(null)
+                            ModernHook.log("ENABLE_BLOCKED package=$target process=$process")
+                        }
+                    }
+                }
+                "getApplicationEnabledSetting", "isPackageAutoDisabled" -> object : ModernHook.Callback() {
+                    override fun afterHookedMethod(param: ModernHook.Param) {
+                        if (RAW.get() || param.hasThrowable()) return
+                        val target = param.args.getOrNull(0) as? String ?: return
+                        val user = param.args.getOrNull(1) as? Int ?: (Process.myUid() / 100000)
+                        if (deep(target, user)) {
+                            param.setResult(if (name == "isPackageAutoDisabled") false else 0)
+                        }
+                    }
+                }
+                else -> continue
             }
+            if (!hooked.add(method)) continue
+            method.isAccessible = true
+            tx.addHook(ModernHook.hookMethod(method, callback, gate = hotReloadGate))
             deoptSession?.record(method)
         }
         deoptSession?.deoptimizeClassesSync(type)
@@ -520,43 +537,42 @@ class StoreHook : XposedModule() {
         }
     }
 
-    private fun unhookAll() {
-        deoptSession?.retire()
-        deoptSession = null
-        for (hook in hooks) {
-            try {
-                hook!!.unhook()
-            } catch (ignored: Throwable) {}
-        }
-        hooks.clear()
-        hooked.clear()
-    }
-
     companion object {
         private val PACKAGE_LIST_TYPES = setOf(
             "android.content.pm.ParceledListSlice",
             "android.content.pm.PackageInfoList",
         )
         private val RAW: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
-        private val READS: MutableSet<String?>? =
-            java.util.Set.of<String?>(
-                "getInstalledPackages",
-                "getInstalledPackagesAsUser",
-                "getInstalledApplications",
-                "getInstalledApplicationsAsUser",
-                "getPackageInfo",
-                "getPackageInfoAsUser",
-                "getApplicationInfo",
-                "getApplicationInfoAsUser",
-            )
-        private val EXCLUDED: MutableSet<String?>? =
-            java.util.Set.of<String?>(
-                "android",
-                "com.android.systemui",
-                "com.samsung.android.lool",
-                "com.samsung.android.sm",
-                "com.samsung.android.sm_cn",
-            )
+        private val READS = setOf(
+            "getInstalledPackages",
+            "getInstalledPackagesAsUser",
+            "getInstalledApplications",
+            "getInstalledApplicationsAsUser",
+            "getPackageInfo",
+            "getPackageInfoAsUser",
+            "getApplicationInfo",
+            "getApplicationInfoAsUser",
+        )
+        private val EXCLUDED = setOf(
+            "android",
+            "com.android.systemui",
+            "com.samsung.android.lool",
+            "com.samsung.android.sm",
+            "com.samsung.android.sm_cn",
+        )
+
+        internal fun isEligibleStoreProcess(
+            packageName: String,
+            processName: String?,
+            isFirstPackage: Boolean,
+            isIsolated: Boolean = ProcessGuards.isIsolatedProcess(),
+        ): Boolean = ProcessGuards.isEligibleAppProcess(
+            packageName = packageName,
+            processName = processName,
+            isFirstPackage = isFirstPackage,
+            requireMainProcess = false,
+            isolated = isIsolated,
+        ) && packageName !in EXCLUDED
 
         @JvmStatic
         private fun setting(info: ApplicationInfo): Int {

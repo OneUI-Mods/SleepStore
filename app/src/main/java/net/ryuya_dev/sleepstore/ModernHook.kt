@@ -1,11 +1,12 @@
 package net.ryuya_dev.sleepstore
 
 import android.util.Log
+import dev.ryuya.xposedkit.HotReloadGate
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
 
-/** Project-local adapter for API 102's interceptor chain. */
+/** API 102 のフック呼び出しを前処理と後処理に分けるアダプター。 */
 object ModernHook {
     @Volatile private var module: XposedModule? = null
 
@@ -28,55 +29,18 @@ object ModernHook {
     fun findClass(name: String, loader: ClassLoader?): Class<*> = Class.forName(name, false, loader)
 
     @JvmStatic
-    fun findAndHookMethod(owner: Class<*>, name: String, vararg signature: Any?): Handle {
-        val callback =
-            signature.lastOrNull() as? Callback
-                ?: throw IllegalArgumentException("Last argument must be a callback")
-        val parameters = Array(signature.size - 1) { signature[it] as Class<*> }
-        try {
-            val method = owner.getDeclaredMethod(name, *parameters)
-            method.isAccessible = true
-            return hookMethod(method, callback)
-        } catch (error: NoSuchMethodException) {
-            throw IllegalStateException("${owner.name}#$name signature changed", error)
+    fun hookMethod(
+        executable: Executable,
+        callback: Callback,
+        gate: HotReloadGate? = null,
+    ): XposedInterface.HookHandle = requireModule()
+        .hook(executable)
+        .setId("sleepstore")
+        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+        .intercept { chain ->
+            if (gate != null) gate.invoke(chain) { callback.invoke(chain) }
+            else callback.invoke(chain)
         }
-    }
-
-    @JvmStatic
-    fun hookMethod(executable: Executable, callback: Callback): Handle {
-        val handle =
-            requireModule()
-                .hook(executable)
-                .setId("sleepstore")
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                .intercept { chain ->
-                    val param = Param(chain)
-                    callback.before(param)
-                    param.proceed(chain)
-                    callback.after(param)
-                    param.resultOrThrow()
-                }
-        return Handle { handle.unhook() }
-    }
-
-    @JvmStatic
-    fun hookAllConstructors(owner: Class<*>, callback: Callback): List<Handle> {
-        val installed = mutableListOf<Handle>()
-        try {
-            for (constructor in owner.declaredConstructors) {
-                constructor.isAccessible = true
-                installed += hookMethod(constructor, callback)
-            }
-            return installed
-        } catch (error: Throwable) {
-            installed.forEach { it.unhook() }
-            when (error) {
-                is RuntimeException -> throw error
-                is Error -> throw error
-                else -> throw IllegalStateException(error)
-            }
-        }
-    }
 
     @JvmStatic
     fun deoptimize(executable: Executable): Boolean = requireModule().deoptimize(executable)
@@ -86,18 +50,18 @@ object ModernHook {
         module?.log(Log.INFO, "SleepStore", message)
     }
 
-    fun interface Handle {
-        fun unhook()
-    }
-
     abstract class Callback {
         @Throws(Throwable::class) protected open fun beforeHookedMethod(param: Param) {}
 
         @Throws(Throwable::class) protected open fun afterHookedMethod(param: Param) {}
 
-        internal fun before(param: Param) = beforeHookedMethod(param)
-
-        internal fun after(param: Param) = afterHookedMethod(param)
+        internal fun invoke(chain: XposedInterface.Chain): Any? {
+            val param = Param(chain)
+            beforeHookedMethod(param)
+            param.proceed(chain)
+            afterHookedMethod(param)
+            return param.resultOrThrow()
+        }
     }
 
     class Param(chain: XposedInterface.Chain) {

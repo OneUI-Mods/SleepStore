@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
                 insets!!
             },
         )
-        // 1. Status first: the one thing users need at a glance.
+        // フレームワークの接続状態を先頭に表示する。
         statusStrip(
             getString(
                 if (frameworkInjected) R.string.framework_active
@@ -76,11 +76,11 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.framework_hint),
             frameworkInjected,
         )
-        // 2. What it does.
+        // ディープスリープ中のアプリの扱いを説明する。
         section(getString(R.string.protection_title))
         val protection = card()
         text(protection, getString(R.string.protection_body), 16, false, 0)
-        // 2.5. ストアアプリ向けクラッシュ保護の手動リセット設定。
+        // ストアアプリ向けクラッシュ保護の手動リセット設定。
         section(getString(R.string.crash_guard_title))
         val crashGuardCard = card()
         text(crashGuardCard, getString(R.string.crash_guard_description), 14, false, 10)
@@ -94,14 +94,14 @@ class MainActivity : AppCompatActivity() {
             Runnable { resetCrashGuard() },
             filled = true,
         )
-        // 3. Optional repair tool.
+        // 対応端末にのみ修復ツールを表示する。
         if (DeepSleepRepair.supported) {
             section(getString(R.string.repair_title))
             val repair = card()
             text(repair, getString(R.string.repair_description), 14, false, 14)
             button(repair, getString(R.string.repair_scan), Runnable { checkDeepSleep() }, filled = true)
         }
-        // 4. Setup + store shortcuts as a list.
+        // 設定手順とストアへのショートカットを一覧表示する。
         section(getString(R.string.setup_title))
         val integration = card()
         text(integration, getString(R.string.setup_body), 16, false, 4)
@@ -110,23 +110,27 @@ class MainActivity : AppCompatActivity() {
             if (installed != null) store(integration, installed, Targets.LABELS[i])
         }
         footnote(getString(R.string.scope_notice))
-        // 5. About as a settings-style list of rows.
+        // アプリ情報と設定項目をまとめる。
         section(getString(R.string.about_title))
         val about = card(rows = true)
         infoRow(about, getString(R.string.version, BuildConfig.VERSION_NAME))
         divider(about)
         button(about, getString(R.string.language), Runnable { this.language() })
         divider(about)
-        button(
-            about,
-            getString(R.string.source_code),
-            Runnable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MainActivity.SOURCE))) },
-        )
+        button(about, getString(R.string.source_code), Runnable { openSourceCode() })
         divider(about)
         layoutInflater.inflate(R.layout.material_you, about, true)
         bindMaterialYou(about)
         divider(about)
         button(about, getString(R.string.licenses), Runnable { this.licenses() })
+    }
+
+    private fun openSourceCode() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** ストアアプリ向けクラッシュ保護のリセット世代番号を更新し、commit() で即時反映する。 */
@@ -203,7 +207,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun color(attr: Int): Int = MaterialColors.getColor(this, attr, javaClass.getName())
 
-    /** Compact status strip: dot + bold state, quiet explanation underneath. */
+    /** 状態を色付きの点と太字で示し、その下に説明を添える。 */
     private fun statusStrip(state: String, hint: String, ok: Boolean) {
         val accent =
             color(
@@ -235,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         content!!.addView(card, LayoutParams(-1, -2).apply { topMargin = dp(4) })
     }
 
-    /** Small primary-coloured label that introduces each group. */
+    /** 各グループの見出しをテーマの基本色で表示する。 */
     private fun section(title: String) {
         val label = TextView(this)
         label.setText(title)
@@ -329,7 +333,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun button(parent: LinearLayout, label: String?, action: Runnable, filled: Boolean = false) {
         if (filled) {
-            // Primary action: default filled Material 3 button, theme colors.
+            // 主な操作にはテーマ色で塗りつぶしたボタンを使う。
             val f = MaterialButton(this)
             f.setText(label)
             f.setMinHeight(dp(52))
@@ -337,7 +341,7 @@ class MainActivity : AppCompatActivity() {
             parent.addView(f, LayoutParams(-1, -2))
             return
         }
-        // Secondary actions render as full-width list rows inside a grouped card.
+        // その他の操作はカードの横幅いっぱいに並べる。
         val b =
             MaterialButton(
                 this,
@@ -376,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(14)
             },
         )
-        // Name on the left, version as a small pill on the right.
+        // 左にストア名、右にバージョンを表示する。
         val header = LinearLayout(this)
         header.setOrientation(LinearLayout.HORIZONTAL)
         header.gravity = Gravity.CENTER_VERTICAL
@@ -402,7 +406,7 @@ class MainActivity : AppCompatActivity() {
         pill.setPadding(dp(10), dp(4), dp(10), dp(4))
         header.addView(pill, LayoutParams(-2, -2).apply { marginStart = dp(12) })
         parent.addView(header, LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-        // Tonal action button: clear but not as loud as the primary repair action.
+        // 修復ボタンと区別できるよう、ストアを開くボタンには淡い色を使う。
         val open = MaterialButton(this)
         open.setText(getString(R.string.open_store, getString(name)))
         open.setMinHeight(dp(48))
