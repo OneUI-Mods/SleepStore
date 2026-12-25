@@ -15,6 +15,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.Properties
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -44,6 +45,12 @@ internal class StoreCrashGuard(
     internal val stateFile: File = File(guardDir, "guard_$sanitizedProcess.properties")
     internal val lockFile: File = File(guardDir, "guard_$sanitizedProcess.lock")
 
+    @Volatile private var attemptId = ""
+    private var timer: HealthyTimer? = null
+    private var scheduledId: String? = null
+    var needsDiagnostic = false
+        private set
+
     internal data class ExitRecord(
         val pid: Int,
         val reason: Int,
@@ -65,6 +72,7 @@ internal class StoreCrashGuard(
 
     /** 永続化されるストアプロセス別クラッシュ保護状態。 */
     internal data class GuardState(
+        val attemptId: String,
         val moduleVersion: Int,
         val storeVersion: String,
         val fingerprint: String,
@@ -91,9 +99,11 @@ internal class StoreCrashGuard(
         exitsAvailable: Boolean = true,
     ): Boolean = withExclusiveLock(defaultValue = true) {
         pendingReconcile = null
+        attemptId = UUID.randomUUID().toString()
         val now = clock()
         val previous = readStateLocked()
         val moduleChanged = previous != null && previous.moduleVersion != moduleVersion
+        needsDiagnostic = previous == null || moduleChanged
         val storeChanged = previous != null && previous.storeVersion != storeVersion
         val fingerprintChanged = previous != null && previous.fingerprint != fingerprint
         val resetChanged = previous != null && remoteResetEpoch > previous.resetEpoch
@@ -101,6 +111,7 @@ internal class StoreCrashGuard(
 
         if (previous == null || moduleChanged || storeChanged || fingerprintChanged || resetChanged) {
             val fresh = GuardState(
+                attemptId = attemptId,
                 moduleVersion = moduleVersion,
                 storeVersion = storeVersion,
                 fingerprint = fingerprint,
@@ -122,7 +133,7 @@ internal class StoreCrashGuard(
         }
 
         if (currentPid > 0 && previous.lastPid == currentPid) {
-            writeStateLocked(previous.copy(pending = true, lastAttemptMs = now))
+            writeStateLocked(previous.copy(attemptId = attemptId, pending = true, lastAttemptMs = now))
             return@withExclusiveLock true
         }
 
@@ -148,6 +159,7 @@ internal class StoreCrashGuard(
         }
         writeStateLocked(
             previous.copy(
+                attemptId = attemptId,
                 pending = !blocked,
                 consecutiveFailures = failures,
                 lastAttemptMs = now,
@@ -220,6 +232,7 @@ internal class StoreCrashGuard(
             if (attempt.currentPid != currentPid) return@withExclusiveLock
             pendingReconcile = null
             val state = readStateLocked() ?: return@withExclusiveLock
+            if (!state.belongsTo(attemptId)) return@withExclusiveLock
             if (state.lastPid != currentPid || state.blocked != attempt.provisionalBlock) return@withExclusiveLock
 
             val newerExits = exits.filter { it.timestampMs > attempt.previousLastExitTimestamp }
@@ -248,38 +261,81 @@ internal class StoreCrashGuard(
         }
     }
 
-    /** 起動 15 秒経過しストアアプリが安定稼働したことを記録する。 */
-    fun healthy(currentPid: Int = UNKNOWN_PID) {
+    private fun GuardState.belongsTo(expectedId: String): Boolean =
+        expectedId.isNotEmpty() && this.attemptId == expectedId && this.moduleVersion == this@StoreCrashGuard.moduleVersion
+
+    /** 同じプロセスで再登録された場合も、予約時の試行だけを健全化する。 */
+    fun healthy(currentPid: Int = UNKNOWN_PID, expectedId: String = attemptId) {
         withExclusiveLock(defaultValue = Unit) {
-            val now = clock()
-            val previous = readStateLocked()
-            // 別の起動のタイマーや遅延判定後のタイマーでブロックを解除しない。
-            if (previous?.blocked == true) return@withExclusiveLock
-            if (currentPid > 0 && previous != null && previous.lastPid != currentPid) return@withExclusiveLock
-            val clean = CrashGuardPolicy.evaluateHealthy(moduleVersion, scopeSignature(), previous?.resetEpoch ?: 0L)
-            val next = GuardState(
-                moduleVersion = moduleVersion,
-                storeVersion = storeVersion,
-                fingerprint = fingerprint,
-                resetEpoch = clean.resetEpoch,
-                pending = false,
-                consecutiveFailures = clean.strikes,
-                lastAttemptMs = previous?.lastAttemptMs ?: now,
-                blocked = clean.disabled,
-                lastHealthyMs = now,
-                lastPid = previous?.lastPid ?: UNKNOWN_PID,
-                lastExitTimestamp = previous?.lastExitTimestamp ?: 0L,
+            val state = readStateLocked() ?: return@withExclusiveLock
+            if (!state.belongsTo(expectedId) || !state.pending || state.blocked) return@withExclusiveLock
+            if (currentPid > 0 && state.lastPid != currentPid) return@withExclusiveLock
+            val clean = CrashGuardPolicy.evaluateHealthy(moduleVersion, scopeSignature(), state.resetEpoch)
+            writeStateLocked(
+                state.copy(
+                    pending = false,
+                    consecutiveFailures = clean.strikes,
+                    blocked = clean.disabled,
+                    lastHealthyMs = clock(),
+                ),
             )
-            writeStateLocked(next)
         }
     }
 
-    /** ホットリロード移行時や契約不一致によるクリーン中断時に進行中フラグのみを安全に解除する。 */
-    fun clearPending() {
+    /** 登録中断や世代交代では今回の起動記録だけを解除する。 */
+    fun clearPending(expectedId: String = attemptId) {
         withExclusiveLock(defaultValue = Unit) {
-            val previous = readStateLocked() ?: return@withExclusiveLock
-            if (!previous.pending) return@withExclusiveLock
-            writeStateLocked(previous.copy(pending = false))
+            val state = readStateLocked() ?: return@withExclusiveLock
+            if (state.belongsTo(expectedId) && state.pending) writeStateLocked(state.copy(pending = false))
+        }
+    }
+
+    /** 世代ごとに一度だけ予約し、実行済みでも停止確認用のハンドルは残す。 */
+    @Synchronized
+    fun scheduleHealthy(currentPid: Int) {
+        check(timer == null)
+        val id = attemptId
+        scheduledId = id
+        timer = HealthyTimer(HEALTHY_DELAY_MS) { healthy(currentPid, id) }
+    }
+
+    @Synchronized
+    fun retire(): Boolean {
+        if (timer?.stopAndAwait() == false) return false
+        clearPending(scheduledId ?: attemptId)
+        return true
+    }
+
+    internal class HealthyTimer(
+        delayMs: Long,
+        private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
+            Thread(task, "SleepStore-guard").apply { isDaemon = true }
+        },
+        action: () -> Unit,
+    ) {
+        private val future: ScheduledFuture<*> = try {
+            scheduler.schedule({
+                try {
+                    action()
+                } finally {
+                    // 実行スレッド自身は終了を待てないため、世代交代時に別スレッドから確認する。
+                    scheduler.shutdown()
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        } catch (error: Throwable) {
+            scheduler.shutdown()
+            throw error
+        }
+
+        fun stopAndAwait(timeoutMs: Long = 1_000L): Boolean {
+            future.cancel(false)
+            scheduler.shutdown()
+            return try {
+                scheduler.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
         }
     }
 
@@ -317,6 +373,7 @@ internal class StoreCrashGuard(
             val props = Properties()
             FileInputStream(stateFile).use { props.load(it) }
             GuardState(
+                attemptId = props.getProperty(PROP_ATTEMPT_ID).orEmpty(),
                 moduleVersion = props.getProperty(PROP_MODULE_VERSION)?.toIntOrNull() ?: return null,
                 storeVersion = props.getProperty(PROP_STORE_VERSION) ?: return null,
                 fingerprint = props.getProperty(PROP_FINGERPRINT) ?: return null,
@@ -339,6 +396,7 @@ internal class StoreCrashGuard(
         val temp = File("${stateFile.path}.tmp")
         try {
             val props = Properties().apply {
+                setProperty(PROP_ATTEMPT_ID, state.attemptId)
                 setProperty(PROP_MODULE_VERSION, state.moduleVersion.toString())
                 setProperty(PROP_STORE_VERSION, state.storeVersion)
                 setProperty(PROP_FINGERPRINT, state.fingerprint)
@@ -352,7 +410,7 @@ internal class StoreCrashGuard(
                 setProperty(PROP_LAST_EXIT_TIMESTAMP, state.lastExitTimestamp.toString())
             }
             FileOutputStream(temp).use { out ->
-                props.store(out, "SleepStore StoreCrashGuard")
+                props.store(out, null)
                 out.flush()
                 out.fd.sync()
             }
@@ -361,8 +419,77 @@ internal class StoreCrashGuard(
                 warnLogger("STORE_CRASH_GUARD_RENAME_FAILED path=${stateFile.path}", null)
             }
         } catch (error: Throwable) {
-            runCatching { temp.delete() }
+            try {
+                temp.delete()
+            } catch (_: SecurityException) {
+                // 保存失敗の元の例外を優先して報告する。
+            }
             warnLogger("STORE_CRASH_GUARD_WRITE_FAILED path=${stateFile.path}", error)
+        }
+    }
+
+    enum class ResetStatus { SYNCED, LOCAL_ONLY, FAILED }
+
+    data class ResetResult(val status: ResetStatus, val epoch: Long)
+
+    /** 接続ワーカーだけが所有する。失敗した commit もメモリ上の値を変更し得るため、確定値を別に保持する。 */
+    internal class ResetStore(private val local: SharedPreferences) {
+        private var epoch = local.getLong(KEY_RESET_EPOCH, 0L)
+        private var pending = local.getBoolean(KEY_PENDING_RESET, false)
+        private var needsRemoteBase = local.getBoolean(KEY_NEEDS_REMOTE_BASE, false)
+
+        fun current() = ResetResult(if (pending) ResetStatus.LOCAL_ONLY else ResetStatus.SYNCED, epoch)
+
+        private fun save(next: Long, waiting: Boolean, offline: Boolean = false): Boolean {
+            val saved = runCatching {
+                local.edit()
+                    .putLong(KEY_RESET_EPOCH, next)
+                    .putBoolean(KEY_PENDING_RESET, waiting)
+                    .putBoolean(KEY_NEEDS_REMOTE_BASE, offline)
+                    .commit()
+            }.getOrDefault(false)
+            if (saved) {
+                epoch = next
+                pending = waiting
+                needsRemoteBase = offline
+            }
+            return saved
+        }
+
+        private fun remoteEpoch(remote: SharedPreferences?): Long? =
+            runCatching { remote?.getLong(KEY_RESET_EPOCH, 0L) }.getOrNull()
+
+        fun reset(remote: SharedPreferences?): ResetResult {
+            val known = remoteEpoch(remote)
+            val base = maxOf(epoch, known ?: 0L)
+            if (base == Long.MAX_VALUE || !save(base + 1, waiting = true, offline = known == null)) {
+                return ResetResult(ResetStatus.FAILED, epoch)
+            }
+            return if (remote == null || known == null) current() else publish(remote)
+        }
+
+        /** 未接続時の要求だけ世代を振り直し、送信失敗時は同じ番号で再送する。 */
+        fun sync(remote: SharedPreferences?): ResetResult {
+            if (remote == null) return current()
+            val known = remoteEpoch(remote) ?: return current()
+            if (!pending && known >= epoch) {
+                if (known > epoch && !save(known, false)) return ResetResult(ResetStatus.FAILED, epoch)
+                return current()
+            }
+            if (needsRemoteBase || !pending || known > epoch) {
+                if (known == Long.MAX_VALUE) return ResetResult(ResetStatus.FAILED, epoch)
+                val next = maxOf(epoch, known + 1)
+                if (!save(next, waiting = true)) return ResetResult(ResetStatus.FAILED, epoch)
+            }
+            // リモート書き込み失敗後はメモリ上の値が一致していても再送する。
+            return publish(remote)
+        }
+
+        private fun publish(remote: SharedPreferences): ResetResult {
+            val synced = runCatching { remote.edit().putLong(KEY_RESET_EPOCH, epoch).commit() }.getOrDefault(false)
+            if (!synced) return ResetResult(ResetStatus.LOCAL_ONLY, epoch)
+            if (pending && !save(epoch, false)) return ResetResult(ResetStatus.FAILED, epoch)
+            return current()
         }
     }
 
@@ -373,11 +500,14 @@ internal class StoreCrashGuard(
         const val SUBDIR_NAME = "sleepstore_guard"
         const val REMOTE_GROUP = "crash_guard"
         const val LOCAL_PREFS_NAME = "crash_guard_control"
+        private const val KEY_NEEDS_REMOTE_BASE = "needs_remote_base"
+        private const val KEY_PENDING_RESET = "pending_reset"
         const val KEY_RESET_EPOCH = "reset_epoch"
         const val WINDOW_MS = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
         const val MAX_CONSECUTIVE_FAILURES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
         const val HEALTHY_DELAY_MS = 15_000L
 
+        private const val PROP_ATTEMPT_ID = "attempt_id"
         private const val PROP_MODULE_VERSION = "module_version"
         private const val PROP_STORE_VERSION = "store_version"
         private const val PROP_FINGERPRINT = "fingerprint"
@@ -391,16 +521,6 @@ internal class StoreCrashGuard(
         private const val PROP_LAST_EXIT_TIMESTAMP = "last_exit_timestamp"
 
         private val inProcessLocks = ConcurrentHashMap<String, Any>()
-        private val timerLock = Any()
-        private var cancelPendingTimer: (() -> Unit)? = null
-        private val resetLock = Any()
-
-        private val scheduler: ScheduledExecutorService by lazy {
-            Executors.newSingleThreadScheduledExecutor { task ->
-                Thread(task, "SleepStore-guard").apply { isDaemon = true }
-            }
-        }
-
         fun resolveCurrentContext(): Context? {
             fun applicationFrom(className: String, methodName: String): Context? = runCatching {
                 Class.forName(className).getMethod(methodName).invoke(null) as? Context
@@ -473,7 +593,6 @@ internal class StoreCrashGuard(
         fun guardDirectoryFor(appInfo: ApplicationInfo?): File? {
             if (appInfo == null) return null
             val baseDir = appInfo.deviceProtectedDataDir?.takeIf { it.isNotBlank() }
-                ?: appInfo.dataDir?.takeIf { it.isNotBlank() }
                 ?: return null
             return File(File(baseDir, "files"), SUBDIR_NAME)
         }
@@ -495,100 +614,23 @@ internal class StoreCrashGuard(
             return cleaned.ifBlank { "default" }
         }
 
-        /** 起動 15 秒後の healthy() 実行を予約する。既存タイマーがあれば先に解除する。 */
-        fun scheduleHealthy(
-            delayMs: Long = HEALTHY_DELAY_MS,
-            action: () -> Unit,
-        ) {
-            scheduleHealthyWith(delayMs, action) { runnable, delay ->
-                val future: ScheduledFuture<*> = scheduler.schedule(runnable, delay, TimeUnit.MILLISECONDS)
-                ; { future.cancel(false) }
-            }
-        }
-
-        /** テスト差し替え可能なスケジューラ経由で遅延 healthy() を予約する。 */
-        internal fun scheduleHealthyWith(
-            delayMs: Long = HEALTHY_DELAY_MS,
-            action: () -> Unit,
-            scheduleFn: (Runnable, Long) -> () -> Unit,
-        ) {
-            synchronized(timerLock) {
-                cancelPendingTimer?.invoke()
-                cancelPendingTimer = null
-                val task = Runnable {
-                    synchronized(timerLock) {
-                        cancelPendingTimer = null
-                    }
-                    action()
-                }
-                cancelPendingTimer = scheduleFn(task, delayMs)
-            }
-        }
-
-        /** 予約済みの健全化タイマーを確実に解除する（ホットリロード時および再初期化時用）。 */
-        fun cancelScheduledHealthy() {
-            synchronized(timerLock) {
-                cancelPendingTimer?.invoke()
-                cancelPendingTimer = null
-            }
-        }
-
         /** RemotePreferences からリセット世代番号を読み取る（読み取り専用・失敗時は 0）。 */
         fun readRemoteResetEpoch(remotePrefs: SharedPreferences?): Long =
             runCatching { remotePrefs?.getLong(KEY_RESET_EPOCH, 0L) ?: 0L }.getOrDefault(0L)
 
-        /** アプリ側 DE ストレージからリセット世代番号を読み取る。 */
-        fun readLocalResetEpoch(context: Context): Long = runCatching {
-            deControlPrefs(context).getLong(KEY_RESET_EPOCH, 0L)
-        }.getOrDefault(0L)
-
-        /**
-         * 設定 UI からの手動リセットを実行し、resetEpoch を DE ストレージと RemotePreferences へ
-         * 同期 commit() で永続化する。
-         */
-        fun incrementResetEpoch(context: Context, remotePrefs: SharedPreferences?): Long =
-            synchronized(resetLock) {
-                val localPrefs = deControlPrefs(context)
-                val currentLocal = localPrefs.getLong(KEY_RESET_EPOCH, 0L)
-                val currentRemote = readRemoteResetEpoch(remotePrefs)
-                val nextEpoch = maxOf(currentLocal, currentRemote) + 1L
-                localPrefs.edit().putLong(KEY_RESET_EPOCH, nextEpoch).commit()
-                if (remotePrefs != null) {
-                    runCatching {
-                        remotePrefs.edit().putLong(KEY_RESET_EPOCH, nextEpoch).commit()
-                    }.onFailure { error ->
-                        defaultWarnLog("STORE_CRASH_GUARD_REMOTE_RESET_FAILED epoch=$nextEpoch", error)
-                    }
-                }
-                nextEpoch
-            }
-
-        /** ローカル DE ストレージに保存された resetEpoch を XposedService 接続後の RemotePreferences へ同期する。 */
-        fun syncResetEpochToRemote(context: Context, remotePrefs: SharedPreferences?) {
-            if (remotePrefs == null) return
-            synchronized(resetLock) {
-                val localEpoch = readLocalResetEpoch(context)
-                val remoteEpoch = readRemoteResetEpoch(remotePrefs)
-                if (localEpoch > remoteEpoch) {
-                    runCatching {
-                        remotePrefs.edit().putLong(KEY_RESET_EPOCH, localEpoch).commit()
-                    }.onFailure { error ->
-                        defaultWarnLog("STORE_CRASH_GUARD_REMOTE_SYNC_FAILED epoch=$localEpoch", error)
-                    }
-                }
-            }
-        }
-
-        private fun deControlPrefs(context: Context): SharedPreferences =
+        fun resetStore(context: Context) = ResetStore(
             context.createDeviceProtectedStorageContext()
-                .getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
+                .getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE),
+        )
 
         internal fun safeFingerprint(): String =
             runCatching { Build.FINGERPRINT }.getOrNull().orEmpty().ifBlank { "unknown" }
 
         private fun defaultWarnLog(message: String, error: Throwable?) {
-            runCatching {
+            try {
                 if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
+            } catch (_: RuntimeException) {
+                // ログ出力に失敗してもホストの起動を妨げない。
             }
         }
     }

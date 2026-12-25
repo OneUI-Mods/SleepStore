@@ -2,7 +2,7 @@
 
 フック実装用のcompileOnly APIと、設定アプリへ配信されるServiceは別の接続です。Vector v2.2 / 3112（ddeed8ca）のModuleAppServiceは、`<applicationId>.XposedService`を探し、SEND_BINDERのBundleでIXposedServiceを渡します。受け口がなかったためproviderを取得できず、3回の失敗後は再試行の抑制へ入っていました。
 
-`implementation("io.github.libxposed:service:102.0.0")`で公式XposedProviderをマニフェストへマージします。ServiceHelperはApplication生成前の配信をキャッシュし、Application.onCreateで登録したlistenerへ渡します。listener内でリモート問い合わせを待たず、1本の遅延生成workerでAPI版・framework名・版番号を読み、OneUIModsBinderへ結果を記録します。フレームワーク不在時はworkerも生成せず、待機やポーリングをしません。Binder死亡通知は接続断として記録します。
+`implementation("io.github.libxposed:service:102.0.0")`で公式XposedProviderをマニフェストへマージします。ServiceHelperはApplication生成前の配信をキャッシュし、Application.onCreateで登録したlistenerへ渡します。接続・切断とリセット要求は同じ直列ワーカーで処理し、接続世代とサービスの同一性を照合します。起動時には端末保護ストレージのリセット状態を読み、接続時には未反映の要求を同期します。接続をポーリングせず、待機中のスレッドは一定時間後に解放します。API版・フレームワーク名・版番号と接続断はOneUIModsBinderに記録します。
 
 既存Applicationのテーマ処理・起動処理は残します。新しい権限、フォアグラウンドサービス、自動root、フック対象の追加、設定の移行やリモート設定への置き換えはありません。デーモン、SystemUI、system_server、ホームやカメラの再起動は不要です。
 

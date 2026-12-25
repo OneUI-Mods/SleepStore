@@ -35,7 +35,7 @@ Neither change requires a device restart. SleepStore leaves Android system, Syst
 
 If the same store process crashes on startup three times in a row, SleepStore automatically pauses hooks for that process. The guard counts consecutive failures when each launch is within 10 minutes of the previous one. Hooks resume after an update to SleepStore, the affected store, or the OS.
 
-To resume manually, open SleepStore settings, tap **Crash protection → Reset crash guard**, then restart the affected store.
+To resume manually, open SleepStore settings, tap **Crash protection → Reset crash guard** and wait for the reset to sync before restarting the affected store. If the reset is saved only on your device, SleepStore syncs it automatically when the framework reconnects.
 
 ## Repair deep sleep
 

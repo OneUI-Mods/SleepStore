@@ -6,7 +6,7 @@ import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
 
-/** API 102 のフック呼び出しを前処理と後処理に分けるアダプター。 */
+/** API 102 のフック登録と引数を変更する場合の呼び出しをまとめる。 */
 object ModernHook {
     @Volatile private var module: XposedModule? = null
 
@@ -31,76 +31,33 @@ object ModernHook {
     @JvmStatic
     fun hookMethod(
         executable: Executable,
+        gate: HotReloadGate,
         callback: Callback,
-        gate: HotReloadGate? = null,
     ): XposedInterface.HookHandle = requireModule()
         .hook(executable)
         .setId("sleepstore")
         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-        .intercept { chain ->
-            if (gate != null) gate.invoke(chain) { callback.invoke(chain) }
-            else callback.invoke(chain)
-        }
-
-    @JvmStatic
-    fun deoptimize(executable: Executable): Boolean = requireModule().deoptimize(executable)
+        .intercept { chain -> gate.invoke(chain) { callback.invoke(chain) } }
 
     @JvmStatic
     fun log(message: String) {
         module?.log(Log.INFO, "SleepStore", message)
     }
 
-    abstract class Callback {
-        @Throws(Throwable::class) protected open fun beforeHookedMethod(param: Param) {}
-
-        @Throws(Throwable::class) protected open fun afterHookedMethod(param: Param) {}
-
-        internal fun invoke(chain: XposedInterface.Chain): Any? {
-            val param = Param(chain)
-            beforeHookedMethod(param)
-            param.proceed(chain)
-            afterHookedMethod(param)
-            return param.resultOrThrow()
-        }
+    fun interface Callback {
+        @Throws(Throwable::class)
+        fun invoke(chain: XposedInterface.Chain): Any?
     }
 
-    class Param(chain: XposedInterface.Chain) {
-        @JvmField val thisObject: Any? = chain.thisObject
-        @JvmField val args: Array<Any?> = chain.args.toTypedArray()
-        private var result: Any? = null
-        private var throwable: Throwable? = null
-        private var returnEarly = false
-        private val extras = mutableMapOf<String, Any?>()
+    /** 通常の読み取りでは元の引数をそのまま使い、例外時は変換しない。 */
+    internal inline fun read(chain: XposedInterface.Chain, transform: (Any?) -> Any?): Any? =
+        transform(chain.proceed())
 
-        fun hasThrowable(): Boolean = throwable != null
-
-        fun getResult(): Any? = result
-
-        fun setResult(value: Any?) {
-            result = value
-            throwable = null
-            returnEarly = true
-        }
-
-        fun setObjectExtra(key: String, value: Any?) {
-            extras[key] = value
-        }
-
-        fun getObjectExtra(key: String): Any? = extras[key]
-
-        internal fun proceed(chain: XposedInterface.Chain) {
-            if (returnEarly) return
-            try {
-                result = chain.proceed(args)
-            } catch (error: Throwable) {
-                throwable = error
-            }
-        }
-
-        internal fun resultOrThrow(): Any? {
-            throwable?.let { throw it }
-            return result
-        }
+    /** セッションを差し替えるときだけ引数を配列に複製する。 */
+    internal fun replaceSession(chain: XposedInterface.Chain, session: Any): Any? {
+        val arguments = chain.args.toTypedArray()
+        arguments[0] = session
+        return chain.proceed(arguments)
     }
 
     @JvmStatic

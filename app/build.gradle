@@ -13,8 +13,8 @@ android {
         applicationId 'net.ryuya_dev.sleepstore'
         minSdk 35
         targetSdk 36
-        versionCode 28
-        versionName '0.2.26'
+        versionCode 29
+        versionName '0.2.27'
         // 実機 Galaxy (64bit arm64-v8a) 専用のため libdexkit.so 等の不要 ABI を除外
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -75,7 +75,7 @@ android {
     lint { abortOnError true }
 }
 dependencies {
-    implementation 'dev.ryuya.xposedkit:xposed-runtime-kit:0.2.1'
+    implementation 'dev.ryuya.xposedkit:xposed-runtime-kit:0.2.2'
     implementation 'io.github.libxposed:service:102.0.0'
     implementation 'org.luckypray:dexkit:2.3.1'
 
@@ -86,3 +86,29 @@ dependencies {
 }
 
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+
+// 実行時の配布対象だけを出力し、同梱一覧の更新漏れを差分で確認できるようにする。
+tasks.register('verifyReleaseDependencies') {
+    group = 'verification'
+    def inventory = rootProject.file('DEPENDENCIES.txt')
+    def report = layout.buildDirectory.file('reports/release-dependencies.txt')
+    def coordinates = configurations.getByName('releaseRuntimeClasspath').incoming.artifacts.resolvedArtifacts.map { artifacts ->
+        artifacts.collect { it.id.componentIdentifier }
+            .findAll { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            .collect { it.group + ':' + it.module + ':' + it.version }
+            .unique().sort()
+    }
+    inputs.file(inventory)
+    inputs.property('coordinates', coordinates)
+    outputs.file(report)
+    doLast {
+        def actual = coordinates.get()
+        def expected = inventory.readLines('UTF-8')
+        def output = report.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(actual.join('\n') + '\n', 'UTF-8')
+        if (actual != expected) {
+            throw new GradleException("依存一覧の差分を確認してください。追加 ${actual - expected}、削除 ${expected - actual}。出力先 ${output}")
+        }
+    }
+}

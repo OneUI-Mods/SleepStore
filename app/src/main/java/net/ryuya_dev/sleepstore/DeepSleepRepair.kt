@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.util.Xml
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.MutableLiveData
 import java.io.IOException
 import java.lang.reflect.Modifier
 import org.json.JSONArray
@@ -58,6 +60,47 @@ internal object DeepSleepRepair {
     }
 
     private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+}
+
+/** 開始・確認・結果の消費はメインスレッドで行い、画面の再生成中も同じ処理を引き継ぐ。 */
+internal object RepairCoordinator {
+    sealed interface State {
+        data object Running : State
+        data object Unavailable : State
+        data class Candidates(val packages: List<String>) : State
+        data class Completed(val repaired: Int, val skipped: Int, val failed: Int) : State
+    }
+
+    private val worker = BackgroundExecutors.serial("SleepStore-repair", daemon = true)
+    private val current = MutableLiveData<State?>(null)
+    val state: LiveData<State?> get() = current
+
+    fun start(context: Context, confirmed: State.Candidates? = null) {
+        if (current.value !== confirmed) return
+        val app = context.applicationContext
+        val packages = confirmed?.packages
+        current.value = State.Running
+        worker.execute {
+            val result = runCatching {
+                val response = DeepSleepRepair.run(app, packages)
+                if (packages == null) {
+                    val names = response.getJSONArray("packages")
+                    State.Candidates(List(names.length()) { names.getString(it) })
+                } else {
+                    State.Completed(
+                        response.getJSONArray("repaired").length(),
+                        response.getInt("skipped"),
+                        response.getJSONArray("failed").length(),
+                    )
+                }
+            }.getOrDefault(State.Unavailable)
+            current.postValue(result)
+        }
+    }
+
+    fun dismiss(result: State) {
+        if (current.value === result && result !== State.Running) current.value = null
+    }
 }
 
 internal object DeepSleepRepairMain {
@@ -158,7 +201,7 @@ internal object DeepSleepRepairMain {
 
         fun restore(name: String, uid: Int): Boolean {
             if (!canRepair(name, uid)) return false
-            // This is the attribution used by Samsung's PM to identify an automatic disable.
+            // Samsung のパッケージ管理が自動無効化の識別に使う呼び出し元を指定する。
             set.invoke(remote, name, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED, 0, user, "auto_disabler")
             return autoDisabled.invoke(remote, name, user) == true
         }

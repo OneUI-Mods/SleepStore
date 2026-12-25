@@ -2,16 +2,20 @@ package net.ryuya_dev.sleepstore
 
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ApplicationExitInfo
+import android.content.pm.ApplicationInfo
+import dev.ryuya.xposedkit.HotReloadGate
 import java.io.File
 import net.ryuya_dev.sleepstore.StoreCrashGuard.ExitRecord
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
+import net.ryuya_dev.sleepstore.StoreCrashGuard.ResetStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -191,32 +195,171 @@ class StoreCrashGuardTest {
             warnLogger = { _, _ -> },
         )
 
-        val cancelled = AtomicInteger(0)
-        assertTrue(guard.beginAttempt())
-        StoreCrashGuard.scheduleHealthyWith(
-            delayMs = StoreCrashGuard.HEALTHY_DELAY_MS,
-            action = { guard.healthy() },
-            scheduleFn = { _, _ -> { cancelled.incrementAndGet() } },
-        )
-        StoreCrashGuard.cancelScheduledHealthy()
-        guard.clearPending()
-        assertEquals(1, cancelled.get())
-        assertFalse(guard.readState()?.pending ?: true)
+        assertTrue(guard.beginAttempt(currentPid = 10))
+        guard.scheduleHealthy(10)
+        assertTrue(guard.retire())
+        assertTrue(guard.retire())
+        assertFalse(guard.readState()!!.pending)
+        assertEquals(0L, guard.readState()!!.lastHealthyMs)
+    }
 
-        // 再予約時は前のタイマーを必ずキャンセルしてから張り直す。
-        StoreCrashGuard.scheduleHealthyWith(
-            delayMs = StoreCrashGuard.HEALTHY_DELAY_MS,
-            action = { guard.healthy() },
-            scheduleFn = { _, _ -> { cancelled.incrementAndGet() } },
-        )
-        StoreCrashGuard.scheduleHealthyWith(
-            delayMs = StoreCrashGuard.HEALTHY_DELAY_MS,
-            action = { guard.healthy() },
-            scheduleFn = { _, _ -> { cancelled.incrementAndGet() } },
-        )
-        assertEquals(2, cancelled.get())
-        StoreCrashGuard.cancelScheduledHealthy()
-        assertEquals(3, cancelled.get())
+    @Test
+    fun schedulerTerminatesOnCompletionAndOnCancellation() {
+        val completed = Executors.newSingleThreadScheduledExecutor()
+        val recorded = CountDownLatch(1)
+        val first = StoreCrashGuard.HealthyTimer(0L, completed) { recorded.countDown() }
+        try {
+            assertTrue(recorded.await(5, TimeUnit.SECONDS))
+            assertTrue(completed.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(completed.isShutdown)
+            assertTrue(first.stopAndAwait())
+        } finally {
+            completed.shutdownNow()
+        }
+        val cancelled = Executors.newSingleThreadScheduledExecutor()
+        val second = StoreCrashGuard.HealthyTimer(60_000L, cancelled) { error("解除したタイマーが発火した") }
+        try {
+            assertTrue(second.stopAndAwait())
+            assertTrue(cancelled.isShutdown)
+            assertTrue(cancelled.isTerminated)
+        } finally {
+            cancelled.shutdownNow()
+        }
+    }
+
+    @Test
+    fun busyTimerRejectsReloadUntilWorkerStops() {
+        val gate = HotReloadGate()
+        gate.track()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val timer = StoreCrashGuard.HealthyTimer(0, executor) {
+            entered.countDown()
+            release.await(10, TimeUnit.SECONDS)
+        }
+        gate.addRequiredRetireAction { timer.stopAndAwait(0) }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertFalse(gate.tryRetire {})
+            assertFalse(gate.isFullyRetired)
+            release.countDown()
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
+            assertTrue(gate.tryRetire {})
+            assertTrue(gate.isFullyRetired)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun staleHealthyAndClearCannotChangeSamePidAndSameMillisecond() {
+        val dir = tempFolder.newFolder()
+        fun instance(version: Int) = StoreCrashGuard(dir, "store", version, clock = { 100L })
+        val old = instance(28)
+        assertTrue(old.beginAttempt(currentPid = 42))
+        assertTrue(old.needsDiagnostic)
+        val firstId = old.readState()!!.attemptId
+        val next = instance(28)
+        assertTrue(next.beginAttempt(currentPid = 42))
+        assertFalse(next.needsDiagnostic)
+        val expected = next.readState()!!
+        assertNotEquals(firstId, expected.attemptId)
+        old.healthy(42)
+        old.clearPending()
+        assertEquals(expected, next.readState())
+        assertTrue(next.beginAttempt(currentPid = 42))
+        next.healthy(42, expected.attemptId)
+        next.clearPending(expected.attemptId)
+        assertTrue(next.readState()!!.pending)
+        val updated = instance(29)
+        assertTrue(updated.beginAttempt(currentPid = 42))
+        assertTrue(updated.needsDiagnostic)
+        val state = updated.readState()!!
+        // 試行識別子が偶然同じでも、異なるモジュール版なら書き込まない。
+        next.healthy(42, state.attemptId)
+        next.clearPending(state.attemptId)
+        assertEquals(state, updated.readState())
+        updated.healthy(42)
+        assertFalse(updated.readState()!!.pending)
+    }
+
+    @Test
+    fun neverFallsBackToCredentialProtectedData() {
+        val info = androidRecord<ApplicationInfo>()
+        info.dataDir = "/data/user/0/store"
+        assertNull(StoreCrashGuard.guardDirectoryFor(info))
+        info.deviceProtectedDataDir = " "
+        assertNull(StoreCrashGuard.guardDirectoryFor(info))
+        info.deviceProtectedDataDir = "/data/user_de/0/store"
+        assertEquals(File("/data/user_de/0/store/files/sleepstore_guard"), StoreCrashGuard.guardDirectoryFor(info))
+    }
+
+    @Test
+    fun failedLocalCommitIsNeverPublishedEvenIfMemoryChanged() {
+        for (throws in listOf(false, true)) {
+            val local = InMemorySharedPreferences().apply {
+                commitSucceeds = false
+                throwOnCommit = throws
+            }
+            val remote = InMemorySharedPreferences()
+            val store = StoreCrashGuard.ResetStore(local)
+            assertEquals(ResetStatus.FAILED, store.reset(remote).status)
+            assertEquals(0L, store.current().epoch)
+            store.sync(remote)
+            assertEquals(0, remote.commitCount)
+        }
+    }
+
+    @Test
+    fun resetRequiresBothCommitsAndRetriesAfterReconnection() {
+        for (throws in listOf(false, true)) {
+            val local = InMemorySharedPreferences()
+            val remote = InMemorySharedPreferences().apply {
+                commitSucceeds = false
+                throwOnCommit = throws
+            }
+            val store = StoreCrashGuard.ResetStore(local)
+            assertEquals(ResetStatus.LOCAL_ONLY, store.reset(remote).status)
+            val restored = StoreCrashGuard.ResetStore(local)
+            assertEquals(ResetStatus.LOCAL_ONLY, restored.current().status)
+            val reconnected = InMemorySharedPreferences()
+            val result = restored.sync(reconnected)
+            assertEquals(ResetStatus.SYNCED, result.status)
+            assertEquals(1L, StoreCrashGuard.readRemoteResetEpoch(reconnected))
+            assertEquals(result, StoreCrashGuard.ResetStore(local).current())
+            restored.sync(reconnected)
+            assertEquals(1, reconnected.commitCount)
+            assertEquals(ResetStatus.SYNCED, restored.reset(reconnected).status)
+            assertEquals(2L, StoreCrashGuard.readRemoteResetEpoch(reconnected))
+        }
+    }
+
+    @Test
+    fun failedRemoteCommitRetriesEvenWhenItsInMemoryEpochAlreadyMatches() {
+        val local = InMemorySharedPreferences()
+        val remote = InMemorySharedPreferences().apply { commitSucceeds = false }
+        val pending = StoreCrashGuard.ResetStore(local).reset(remote)
+        assertEquals(ResetStatus.LOCAL_ONLY, pending.status)
+        assertEquals(pending.epoch, StoreCrashGuard.readRemoteResetEpoch(remote))
+        remote.commitSucceeds = true
+        val synced = StoreCrashGuard.ResetStore(local).sync(remote)
+        assertEquals(ResetStatus.SYNCED, synced.status)
+        assertEquals(pending.epoch, synced.epoch)
+        assertEquals(2, remote.commitCount)
+    }
+
+    @Test
+    fun disconnectedResetAdvancesPastExistingRemoteGeneration() {
+        val store = StoreCrashGuard.ResetStore(InMemorySharedPreferences())
+        val pending = store.reset(null)
+        assertEquals(ResetStatus.LOCAL_ONLY, pending.status)
+        assertEquals(pending, store.sync(null))
+        val remote = InMemorySharedPreferences()
+        remote.edit().putLong(StoreCrashGuard.KEY_RESET_EPOCH, 9).commit()
+        assertEquals(ResetStatus.SYNCED, store.sync(remote).status)
+        assertEquals(10L, StoreCrashGuard.readRemoteResetEpoch(remote))
     }
 
     @Test
@@ -230,6 +373,7 @@ class StoreCrashGuardTest {
             fingerprint = "fp-1",
             warnLogger = { _, _ -> },
         )
+        assertTrue(guard.beginAttempt())
         val pool = Executors.newFixedThreadPool(4)
         try {
             val tasks = (1..16).map { idx ->

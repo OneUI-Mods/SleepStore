@@ -16,12 +16,10 @@
     public void onHotReloaded(io.github.libxposed.api.XposedModuleInterface$HotReloadedParam);
 }
 
-# AndroidManifest 登録コンポーネント
--keep class net.ryuya_dev.sleepstore.SleepStoreApp { *; }
--keep class net.ryuya_dev.sleepstore.MainActivity { *; }
--keep class net.ryuya_dev.sleepstore.LicenseDocumentsActivity { *; }
--keep class net.ryuya_dev.sleepstore.DexKitProvider { *; }
--keep class io.github.libxposed.service.XposedProvider { *; }
+# 画面クラスの登録はマニフェストに任せ、別のクラスローダーから参照する名前だけを固定する。
+-keepclassmembers class net.ryuya_dev.sleepstore.MainActivity {
+    public static boolean frameworkInjected;
+}
 
 # app_process 経由でルート修復を実行するエントリポイントを保持
 -keep class net.ryuya_dev.sleepstore.DeepSleepRepairMain {
@@ -32,15 +30,8 @@
 -keep class io.github.libxposed.service.XposedServiceHelper {
     static void onBinderReceived(android.os.IBinder);
 }
--keep interface io.github.libxposed.service.I* { *; }
--keep class io.github.libxposed.service.I*$* { *; }
 -keep class io.github.libxposed.service.* implements android.os.Parcelable {
     public static final ** CREATOR;
-}
-
-# DexKit JNI (libdexkit.so) から直接参照される native メソッドを保持
--keep class org.luckypray.dexkit.** {
-    native <methods>;
 }
 
 # compileOnly 依存に対する警告抑止

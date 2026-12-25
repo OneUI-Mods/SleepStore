@@ -290,20 +290,22 @@ class LicenseDocumentsActivity : AppCompatActivity() {
     )
 
     private fun catalog() = buildList {
-        add(LicenseEntry(packageName, getString(R.string.app_name), "MIT", BuildConfig.VERSION_NAME,
-            project = true) { readAsset("ui-licenses/project.txt") })
         val original = readAsset("LICENSES.txt")
         val sections = LicenseSections.split(original)
         if (sections.isEmpty()) {
             add(LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") { original })
             return@buildList
         }
+        add(LicenseEntry(packageName, getString(R.string.app_name), "MIT", BuildConfig.VERSION_NAME,
+            project = true) { sections.getValue("project") })
         val runtime = sections.getValue("runtime")
         add(LicenseEntry("notices", getString(R.string.license_component_notice), "Notice") { runtime })
         for (id in LicenseSections.coordinates(runtime)) {
             val (_, artifact, version) = id.split(':')
-            add(LicenseEntry(id, artifact, "Apache-2.0", version, notice = { runtime }) {
-                sections.getValue("apache")
+            val (license, section) = LicenseSections.licenseFor(id)
+            add(LicenseEntry(id, artifact, license, version, notice = { runtime }) {
+                val body = sections.getValue(section)
+                if (section == "project" || section == "apache") body else sections.getValue("apache") + body
             })
         }
         add(LicenseEntry("junit:junit", "JUnit", "EPL-1.0", "4.13.2", notice = { runtime }) {

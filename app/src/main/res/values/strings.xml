@@ -13,11 +13,13 @@
 <string name="protection_body">Only apps selected in Vector / LSPosed see Samsung auto-disabled apps as enabled. Background restrictions and your deep sleep list stay in place. Manually disabled apps keep their original state.</string>
 <string name="crash_guard_title">Crash protection</string>
 <string name="crash_guard_description">If a hooked store app crashes 3 times in a row within 10 minutes, hooks are paused automatically until the module, store app, or OS updates. You can also reset the guard manually here.</string>
-<string name="crash_guard_status">Manual reset count: %1$d</string>
+<string name="crash_guard_status">Manual reset generation: %1$d</string>
 <string name="crash_guard_reset">Reset crash guard</string>
+<string name="crash_guard_pending">Reset generation %1$d is saved on this device. It will sync when the framework reconnects. Protection has not yet been reset in store apps.</string>
+<string name="crash_guard_failed">Could not save the reset status. Please try again.</string>
 <string name="crash_guard_reset_done">Crash guard reset (generation %1$d). Restart affected store apps to re-enable hooks.</string>
 <string name="setup_title">Scope and update apps</string>
-<string name="setup_body">Enable SleepStore in a modern Xposed API 102 framework, select the stores and updaters you use, then restart those apps. No Runner step is needed. Samsung Android 16 or 17 with the auto-disable API is required.</string>
+<string name="setup_body">Enable SleepStore in a modern Xposed API 102 framework, select your stores and updaters, then restart them. No Runner step is needed. Protection requires Android 15 or later with the auto-disable API. Repair also requires Android 17 or later and root access.</string>
 <string name="framework_active">Framework connected to this app</string>
 <string name="framework_inactive">Framework connection not detected</string>
 <string name="framework_hint">Shows this app’s status only. Check hooks in the selected apps and update detection separately.</string>
@@ -35,7 +37,6 @@
 <string name="browser_unavailable">No browser app found to open the link.</string>
 <string name="licenses">Open source licenses</string>
 <string name="close">Close</string>
-<string name="license_text">SleepStore © 2026 ryuya0124 — MIT License.\n\nMaterial Components, AndroidX, Kotlin, coroutines, Guava, Error Prone, JetBrains annotations and the Xposed API — Apache License 2.0. The Xposed API is a compile-time dependency only.\n\nFull license texts and third party notices are included below and in the GitHub repository.</string>
 <string name="store_unavailable">The store could not be opened.</string>
 <string name="scope_notice">The same hook applies to other apps you select in Vector / LSPosed. Android System, System UI and Device Care are excluded.</string>
 <string name="fdroid" translatable="false">F-Droid</string>

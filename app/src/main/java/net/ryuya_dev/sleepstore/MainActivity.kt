@@ -16,6 +16,7 @@ import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.OnApplyWindowInsetsListener
 import androidx.core.view.ViewCompat
@@ -28,15 +29,10 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.divider.MaterialDivider
-import java.io.IOException
-import java.nio.charset.StandardCharsets
-import org.json.JSONArray
 
 class MainActivity : AppCompatActivity() {
     private var content: LinearLayout? = null
-    private var crashGuardStatusView: TextView? = null
-    private var repairBusy = false
-    private val repairWorker by lazy { BackgroundExecutors.serial("SleepStore-repair", daemon = true) }
+    private var repairDialog: AlertDialog? = null
 
     public override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -64,7 +60,7 @@ class MainActivity : AppCompatActivity() {
             OnApplyWindowInsetsListener { view: View?, insets: WindowInsetsCompat? ->
                 val bars = insets!!.getInsets(Type.systemBars() or Type.displayCutout())
                 view!!.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                insets!!
+                insets
             },
         )
         // フレームワークの接続状態を先頭に表示する。
@@ -84,28 +80,51 @@ class MainActivity : AppCompatActivity() {
         section(getString(R.string.crash_guard_title))
         val crashGuardCard = card()
         text(crashGuardCard, getString(R.string.crash_guard_description), 14, false, 10)
-        crashGuardStatusView = addStatusText(
-            crashGuardCard,
-            getString(R.string.crash_guard_status, StoreCrashGuard.readLocalResetEpoch(this)),
-        )
-        button(
+        val guardLabel = addStatusText(crashGuardCard, "")
+        val resetButton = button(
             crashGuardCard,
             getString(R.string.crash_guard_reset),
-            Runnable { resetCrashGuard() },
+            Runnable { FrameworkServiceConnection.resetCrashGuard() },
             filled = true,
         )
+        FrameworkServiceConnection.resetInProgress.observe(this) { resetButton.isEnabled = !it }
+        FrameworkServiceConnection.resetStatus.observe(this) { result ->
+            guardLabel.text = when (result.status) {
+                StoreCrashGuard.ResetStatus.SYNCED -> getString(R.string.crash_guard_status, result.epoch)
+                StoreCrashGuard.ResetStatus.LOCAL_ONLY -> getString(R.string.crash_guard_pending, result.epoch)
+                StoreCrashGuard.ResetStatus.FAILED -> getString(R.string.crash_guard_failed)
+            }
+        }
+        FrameworkServiceConnection.resetResponse.observe(this) { result ->
+            if (result == null) return@observe
+            FrameworkServiceConnection.consumeResetResponse()
+            val latest = FrameworkServiceConnection.resetStatus.value
+            if (result.status == StoreCrashGuard.ResetStatus.LOCAL_ONLY && latest != null && latest.epoch >= result.epoch) {
+                showResetResult(latest)
+            } else {
+                showResetResult(result)
+            }
+        }
         // 対応端末にのみ修復ツールを表示する。
         if (DeepSleepRepair.supported) {
             section(getString(R.string.repair_title))
             val repair = card()
             text(repair, getString(R.string.repair_description), 14, false, 14)
-            button(repair, getString(R.string.repair_scan), Runnable { checkDeepSleep() }, filled = true)
+            val scan = button(repair, getString(R.string.repair_scan), Runnable {
+                RepairCoordinator.start(applicationContext)
+            }, filled = true)
+            RepairCoordinator.state.observe(this) { result ->
+                scan.isEnabled = result == null
+                repairDialog?.dismiss()
+                repairDialog = null
+                if (result != null && result !== RepairCoordinator.State.Running) showRepairResult(result)
+            }
         }
         // 設定手順とストアへのショートカットを一覧表示する。
         section(getString(R.string.setup_title))
         val integration = card()
         text(integration, getString(R.string.setup_body), 16, false, 4)
-        for (i in Targets.PACKAGES!!.indices) {
+        for (i in Targets.PACKAGES.indices) {
             val installed = Targets.installedPackage(this, i)
             if (installed != null) store(integration, installed, Targets.LABELS[i])
         }
@@ -133,12 +152,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** ストアアプリ向けクラッシュ保護のリセット世代番号を更新し、commit() で即時反映する。 */
-    private fun resetCrashGuard() {
-        val nextEpoch = FrameworkServiceConnection.resetCrashGuard(applicationContext)
-        crashGuardStatusView?.text = getString(R.string.crash_guard_status, nextEpoch)
+    private fun showResetResult(result: StoreCrashGuard.ResetResult) {
+        val message = when (result.status) {
+            StoreCrashGuard.ResetStatus.SYNCED -> getString(R.string.crash_guard_reset_done, result.epoch)
+            StoreCrashGuard.ResetStatus.LOCAL_ONLY -> getString(R.string.crash_guard_pending, result.epoch)
+            StoreCrashGuard.ResetStatus.FAILED -> getString(R.string.crash_guard_failed)
+        }
         MaterialAlertDialogBuilder(this)
-            .setMessage(getString(R.string.crash_guard_reset_done, nextEpoch))
+            .setMessage(message)
             .setPositiveButton(R.string.close, null)
             .show()
     }
@@ -155,48 +176,38 @@ class MainActivity : AppCompatActivity() {
         return label
     }
 
-    private fun checkDeepSleep(packages: List<String>? = null) {
-        if (repairBusy) return
-        repairBusy = true
-        repairWorker.execute {
-            val result = runCatching { DeepSleepRepair.run(applicationContext, packages) }
-            runOnUiThread {
-                repairBusy = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                val response = result.getOrElse {
-                    MaterialAlertDialogBuilder(this)
-                        .setMessage(R.string.repair_unavailable)
-                        .setPositiveButton(R.string.close, null)
-                        .show()
-                    return@runOnUiThread
-                }
-                if (packages == null) {
-                    val candidates = response.getJSONArray("packages").strings()
-                    if (candidates.isEmpty()) {
-                        MaterialAlertDialogBuilder(this).setMessage(R.string.repair_none)
-                            .setPositiveButton(R.string.close, null).show()
-                    } else {
-                        MaterialAlertDialogBuilder(this)
-                            .setTitle(getString(R.string.repair_found, candidates.size))
-                            .setItems(candidates.map { packageLabel(it) }.toTypedArray(), null)
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .setPositiveButton(R.string.repair_apply) { _, _ -> checkDeepSleep(candidates) }
-                            .show()
-                    }
+    private fun showRepairResult(result: RepairCoordinator.State) {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setOnCancelListener { RepairCoordinator.dismiss(result) }
+            .setPositiveButton(R.string.close) { _, _ -> RepairCoordinator.dismiss(result) }
+        when (result) {
+            RepairCoordinator.State.Running -> return
+            RepairCoordinator.State.Unavailable -> dialog.setMessage(R.string.repair_unavailable)
+            is RepairCoordinator.State.Candidates -> {
+                val packages = result.packages
+                if (packages.isEmpty()) {
+                    dialog.setMessage(R.string.repair_none)
                 } else {
-                    val repaired = response.getJSONArray("repaired").length()
-                    val skipped = response.getInt("skipped")
-                    val failed = response.getJSONArray("failed").length()
-                    MaterialAlertDialogBuilder(this)
-                        .setMessage(getString(R.string.repair_result, repaired, skipped, failed))
-                        .setPositiveButton(R.string.close, null)
-                        .show()
+                    dialog.setTitle(getString(R.string.repair_found, packages.size))
+                        .setItems(packages.map { packageLabel(it) }.toTypedArray(), null)
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> RepairCoordinator.dismiss(result) }
+                        .setPositiveButton(R.string.repair_apply) { _, _ ->
+                            RepairCoordinator.start(applicationContext, result)
+                        }
                 }
             }
+            is RepairCoordinator.State.Completed -> dialog.setMessage(
+                getString(R.string.repair_result, result.repaired, result.skipped, result.failed),
+            )
         }
+        repairDialog = dialog.show()
     }
 
-    private fun JSONArray.strings(): List<String> = List(length()) { getString(it) }
+    override fun onDestroy() {
+        repairDialog?.dismiss()
+        repairDialog = null
+        super.onDestroy()
+    }
 
     private fun packageLabel(name: String): String =
         try {
@@ -331,39 +342,40 @@ class MainActivity : AppCompatActivity() {
         parent.addView(text, p)
     }
 
-    private fun button(parent: LinearLayout, label: String?, action: Runnable, filled: Boolean = false) {
+    private fun button(parent: LinearLayout, label: String?, action: Runnable, filled: Boolean = false): MaterialButton {
         if (filled) {
             // 主な操作にはテーマ色で塗りつぶしたボタンを使う。
-            val f = MaterialButton(this)
-            f.setText(label)
-            f.setMinHeight(dp(52))
-            f.setOnClickListener(android.view.View.OnClickListener { v: View? -> action.run() })
-            parent.addView(f, LayoutParams(-1, -2))
-            return
+            val primary = MaterialButton(this)
+            primary.setText(label)
+            primary.setMinHeight(dp(52))
+            primary.setOnClickListener { action.run() }
+            parent.addView(primary, LayoutParams(-1, -2))
+            return primary
         }
         // その他の操作はカードの横幅いっぱいに並べる。
-        val b =
+        val secondary =
             MaterialButton(
                 this,
                 null,
                 androidx.appcompat.R.attr.borderlessButtonStyle,
             )
-        b.setText(label)
-        b.setMinHeight(dp(56))
-        b.setMinimumHeight(dp(56))
-        b.insetTop = 0
-        b.insetBottom = 0
-        b.cornerRadius = 0
-        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        b.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-        b.setPadding(dp(20), dp(8), dp(20), dp(8))
+        secondary.setText(label)
+        secondary.setMinHeight(dp(56))
+        secondary.setMinimumHeight(dp(56))
+        secondary.insetTop = 0
+        secondary.insetBottom = 0
+        secondary.cornerRadius = 0
+        secondary.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        secondary.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        secondary.setPadding(dp(20), dp(8), dp(20), dp(8))
         TextViewCompat.setTextAppearance(
-            b,
+            secondary,
             com.google.android.material.R.style.TextAppearance_Material3_BodyLarge,
         )
-        b.setTextColor(color(com.google.android.material.R.attr.colorOnSurface))
-        b.setOnClickListener(android.view.View.OnClickListener { v: View? -> action.run() })
-        parent.addView(b, LayoutParams(-1, -2))
+        secondary.setTextColor(color(com.google.android.material.R.attr.colorOnSurface))
+        secondary.setOnClickListener { action.run() }
+        parent.addView(secondary, LayoutParams(-1, -2))
+        return secondary
     }
 
     private fun store(parent: LinearLayout, pkg: String?, name: Int) {
