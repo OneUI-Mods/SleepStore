@@ -1,24 +1,24 @@
 # SleepStore
 
-[日本語](README.md) · [English](README.en.md)
+**日本語** | [English](README.en.md) | [한국어](docs/README.ko.md) | [简体中文](docs/README.zh-CN.md) | [繁體中文](docs/README.zh-TW.md) | [Русский](docs/README.ru.md) | [Português (Brasil)](docs/README.pt-BR.md) | [Bahasa Indonesia](docs/README.id.md) | [Türkçe](docs/README.tr.md) | [Español](docs/README.es.md)
 
 Galaxy の **ディープスリープ中のアプリ** を一覧から外さずに、Google Play ストアや Galaxy Store で更新を確認できます。SleepStore は Vector で選んだストアにだけ対象アプリを表示し、Samsung のバックグラウンド制限と手動で無効にしたアプリの状態を維持します。
 
-[署名済み APK をダウンロード](https://github.com/OneUI-Mods/SleepStore/releases/latest) · [不具合を報告](https://github.com/OneUI-Mods/SleepStore/issues/new)
+[OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) · [署名済み APK をダウンロード](https://github.com/OneUI-Mods/SleepStore/releases/latest) · [不具合を報告](https://github.com/OneUI-Mods/SleepStore/issues/new)
 
 ## 対応環境
 
 | 項目 | 対応内容 |
 | --- | --- |
-| 端末 | Samsung の自動無効化 API を搭載した Android 15／16／17 の Galaxy（`arm64-v8a`） |
-| フレームワーク | Vector など、Xposed API 102 に対応したもの |
+| 端末 | Samsung の自動無効化 API を搭載した Android 15（`minSdk 35`）以降の Galaxy（`arm64-v8a`、ターゲットは Android 16 / `targetSdk 36`、Android 15／16／17 対応） |
+| フレームワーク | Vector など、libxposed API 102 に対応したもの |
 | 対象ストア | Google Play ストア、Galaxy Store のほか、Aurora Store や Obtainium などのストア・更新アプリ |
 
 更新の提供やインストールは、互換性や段階配信など、各ストアの条件に従います。端末やバージョンごとの確認内容は[実機検証の記録](docs/validation.md)を参照してください。
 
 ## 初回設定
 
-1. [GitHub Releases](https://github.com/OneUI-Mods/SleepStore/releases/latest) から署名済み APK をインストールします。
+1. [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/SleepStore/releases/latest) から署名済み APK をインストールします。
 2. Vector で **SleepStore** を有効にし、利用するストアをモジュールの適用範囲に追加します。複数の Android プロファイルを使う場合は、プロファイルごとに設定します。
 3. 対象ストアを一度強制停止して開き直し、普段どおり更新を確認します。
 
@@ -33,7 +33,7 @@ Galaxy の **ディープスリープ中のアプリ** を一覧から外さず�
 
 ## クラッシュ保護（CrashGuard）
 
-対象ストアの同じプロセスが起動直後に 3 回連続でクラッシュすると、SleepStore はそのプロセスへのフックを自動停止します。前回の起動から 10 分以内に再起動した場合に連続と判定します。SleepStore、対象ストア、OS のいずれかが更新されると、フックが再開します。
+対象ストアの同じプロセスが起動直後に 3 回連続でクラッシュすると、SleepStore はそのプロセスへのフックを自動停止します。前回の起動から 10 分以内に再起動した場合に連続と判定し、`ApplicationExitInfo` で終了理由を確認することで通常終了による誤検知を防ぎます。SleepStore、対象ストア、OS のいずれかが更新されると、フックが再開します。
 
 手動で再開するには、SleepStore の設定で **クラッシュ保護 → クラッシュ保護をリセット** をタップしてください。端末への保存のみ完了した場合は、フレームワークへの再接続時に自動で同期されます。同期が完了してから対象ストアを再起動してください。
 
@@ -43,6 +43,14 @@ Android 17 の Galaxy では、Google Play ストアや Galaxy Store での更�
 
 1. **ディープスリープを修復 → 修復対象を確認** をタップして、現在のプロファイルを調べます。
 2. 一覧を確認し、**無効状態に戻す** をタップします。再確認時も条件を満たす停止中のアプリだけを自動無効化の状態に戻します。
+
+## 対応言語
+
+アプリ UI と README は以下の **全 10 言語** に対応しています。
+
+- 日本語、English、한국어、简体中文、繁體中文、Русский、Português (Brasil)、Bahasa Indonesia、Türkçe、Español
+
+初期設定では端末の言語に従います。設定画面の **SleepStore について → 言語** にある **アプリ内言語ピッカー** からいつでも 10 言語または「端末の設定に合わせる」を切り替えられるほか、Android 13 以降の OS 設定（**アプリごとの言語**）にも対応しています。
 
 ## テーマとライセンス
 
@@ -55,7 +63,7 @@ Android 17 の Galaxy では、Google Play ストアや Galaxy Store での更�
 
 SleepStore は DexKit で Android のフレームワークを機能ごとに解析し、`DexKitProvider` が結果を永続キャッシュに保存します。通常のストア起動時は `RemotePreferences` 経由で結果を再利用します。システムや SleepStore の更新、解析ルールの変更などでキャッシュが使えなくなった機能だけを再解析します。
 
-配布版では R8 で DEX を縮小し、Vector の適用範囲に含まれる各プロセスの DEX メモリ使用量を抑えています。さらに、不要なリソースとメタデータを除外し、ネイティブライブラリを `arm64-v8a` に絞って APK を小さくしています。
+配布版では R8 で DEX とリソースを縮小し、Vector の適用範囲に含まれる各プロセスの DEX メモリ使用量を抑えています。さらに、`localeFilters` で対応する 10 言語のみを保持して不要なリソースとメタデータを除外し、ネイティブライブラリを `arm64-v8a` に絞って APK を小さくしています。
 
 ## 開発・ライセンス
 
