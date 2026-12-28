@@ -1,0 +1,11 @@
+<resources>
+    <string name="license_back_action">返回</string>
+    <string name="license_app_section">应用</string>
+    <string name="license_libraries_section">库</string>
+    <string name="license_copy_action">复制</string>
+    <string name="license_project_title">应用许可证</string>
+    <string name="license_component_notice">第三方库声明</string>
+    <string name="license_cannot_read">无法打开许可证。</string>
+    <string name="license_find_component">搜索库</string>
+    <string name="license_find_empty">没有匹配的库</string>
+</resources>

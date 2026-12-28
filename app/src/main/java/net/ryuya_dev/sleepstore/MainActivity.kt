@@ -441,24 +441,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun language() {
-        val tags = arrayOf<String?>("", "ja", "en")
-        val current =
-            getSystemService<LocaleManager?>(LocaleManager::class.java)
-                ?.getApplicationLocales()
-                ?.toLanguageTags()
-                .orEmpty()
-        var selected: Int = 0
-        for (i in tags.indices) if (tags[i] == current) selected = i
+        val tags = arrayOf("", "ja", "en", "zh-CN", "ko")
+        val localeManager = getSystemService(LocaleManager::class.java)
+        // 地域や文字体系が指定されていても、先頭のロケールの言語で判定する。
+        val current = localeManager?.applicationLocales?.get(0)?.language.orEmpty()
+        val selected = tags.indexOfFirst { it.substringBefore('-') == current }.coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.language)
             .setSingleChoiceItems(
-                arrayOf<String?>(getString(R.string.system_language), "日本語", "English"),
+                arrayOf(getString(R.string.system_language), "日本語", "English", "简体中文", "한국어"),
                 selected,
                 android.content.DialogInterface.OnClickListener {
                     dialog: DialogInterface?,
                     index: Int ->
-                    getSystemService<LocaleManager?>(LocaleManager::class.java)
-                        ?.setApplicationLocales(LocaleList.forLanguageTags(tags[index]))
+                    localeManager?.applicationLocales = LocaleList.forLanguageTags(tags[index])
                     dialog!!.dismiss()
                 },
             )
