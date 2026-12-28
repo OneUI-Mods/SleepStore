@@ -441,15 +441,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun language() {
-        val tags = arrayOf("", "ja", "en", "zh-CN", "ko")
+        val tags = LANGUAGE_TAGS
         val localeManager = getSystemService(LocaleManager::class.java)
-        // 地域や文字体系が指定されていても、先頭のロケールの言語で判定する。
-        val current = localeManager?.applicationLocales?.get(0)?.language.orEmpty()
-        val selected = tags.indexOfFirst { it.substringBefore('-') == current }.coerceAtLeast(0)
+        // 先頭ロケールの言語・文字体系・地域から選択中タグを判定する（id / in 両対応）。
+        val currentTag = resolveLanguageTag(localeManager?.applicationLocales?.get(0))
+        val selected = tags.indexOf(currentTag).coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.language)
             .setSingleChoiceItems(
-                arrayOf(getString(R.string.system_language), "日本語", "English", "简体中文", "한국어"),
+                arrayOf(
+                    getString(R.string.system_language),
+                    "日本語",
+                    "English",
+                    "简体中文",
+                    "繁體中文",
+                    "한국어",
+                    "Русский",
+                    "Português (Brasil)",
+                    "Bahasa Indonesia",
+                    "Türkçe",
+                    "Español",
+                ),
                 selected,
                 android.content.DialogInterface.OnClickListener {
                     dialog: DialogInterface?,
@@ -470,6 +482,26 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val SOURCE: String = "https://github.com/ryuya0124/SleepStore"
+
+        internal val LANGUAGE_TAGS: Array<String> =
+            arrayOf("", "ja", "en", "zh-CN", "zh-TW", "ko", "ru", "pt-BR", "id", "tr", "es")
+
+        /** ロケールからアプリ内言語ピッカーに対応する BCP 47 タグを返す。 */
+        internal fun resolveLanguageTag(locale: java.util.Locale?): String {
+            if (locale == null) return ""
+            return when (locale.language.lowercase(java.util.Locale.ROOT)) {
+                "zh" -> {
+                    val isTraditional =
+                        locale.script.equals("Hant", ignoreCase = true) ||
+                            locale.country.uppercase(java.util.Locale.ROOT) in setOf("TW", "HK", "MO")
+                    if (isTraditional) "zh-TW" else "zh-CN"
+                }
+                // Java/Android の旧インドネシア語コード "in" と BCP 47 の "id" の両方に対応する。
+                "id", "in" -> "id"
+                "pt" -> "pt-BR"
+                else -> locale.language.lowercase(java.util.Locale.ROOT)
+            }
+        }
 
         @JvmField @Volatile
         var frameworkInjected: Boolean = false
