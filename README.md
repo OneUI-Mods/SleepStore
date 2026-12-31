@@ -70,3 +70,9 @@ SleepStore は DexKit で Android のフレームワークを機能ごとに解�
 [開発者向けガイド](docs/development.md) · [ビルド環境](docs/build-environment.md) · [変更履歴](CHANGELOG.md)
 
 [MIT License](LICENSE) · [第三者ライセンス](THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

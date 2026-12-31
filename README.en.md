@@ -70,3 +70,9 @@ Release builds use R8 to shrink DEX code and resources, reducing DEX memory use 
 [Developer guide](docs/development.md) · [Build environment](docs/build-environment.md) · [Changelog](CHANGELOG.md)
 
 [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## Support development
+
+If this project helps you, consider supporting my work on [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Support development](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

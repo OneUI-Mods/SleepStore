@@ -70,3 +70,9 @@ SleepStore использует `DexKitProvider` для поэтапного а�
 [Руководство разработчика](development.md) · [Среда сборки](build-environment.md) · [История изменений](../CHANGELOG.md)
 
 [MIT License](../LICENSE) · [Уведомления о сторонних компонентах](../THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

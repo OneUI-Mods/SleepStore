@@ -70,3 +70,9 @@ Build rilis memakai R8 untuk mengecilkan kode DEX dan sumber daya sehingga mengu
 [Panduan pengembang](development.md) · [Lingkungan build](build-environment.md) · [Catatan perubahan](../CHANGELOG.md)
 
 [MIT License](../LICENSE) · [Pemberitahuan pihak ketiga](../THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

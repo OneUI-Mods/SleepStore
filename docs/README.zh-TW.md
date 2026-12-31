@@ -70,3 +70,9 @@ SleepStore 透過 `DexKitProvider` 使用 DexKit 依功能分析 Android 框架�
 [開發者指南](development.md) · [建置環境](build-environment.md) · [變更紀錄](../CHANGELOG.md)
 
 [MIT License](../LICENSE) · [第三方聲明](../THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

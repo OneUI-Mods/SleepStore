@@ -70,3 +70,9 @@ As compilações de lançamento usam R8 para reduzir o código DEX e os recursos
 [Guia para desenvolvedores](development.md) · [Ambiente de compilação](build-environment.md) · [Registro de alterações](../CHANGELOG.md)
 
 [MIT License](../LICENSE) · [Avisos de terceiros](../THIRD_PARTY_NOTICES.md) · [OneUI Mods](https://github.com/OneUI-Mods)
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
