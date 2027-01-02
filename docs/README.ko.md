@@ -1,5 +1,10 @@
 # SleepStore
 
+[![GitHub stars](https://img.shields.io/github/stars/OneUI-Mods/SleepStore?style=flat-square&color=e0a500)](https://github.com/OneUI-Mods/SleepStore/stargazers)
+[![GitHub release downloads](https://img.shields.io/github/downloads/OneUI-Mods/SleepStore/total?style=flat-square&color=007ec6)](https://github.com/OneUI-Mods/SleepStore/releases)
+[![GitHub release](https://img.shields.io/github/v/release/OneUI-Mods/SleepStore?style=flat-square&color=2da44e)](https://github.com/OneUI-Mods/SleepStore/releases/latest)
+![Android 15+](https://img.shields.io/badge/Android-15%2B-168454?style=flat-square&logo=android&logoColor=white)
+
 [日本語](../README.md) | [English](../README.en.md) | **한국어** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Русский](README.ru.md) | [Português (Brasil)](README.pt-BR.md) | [Bahasa Indonesia](README.id.md) | [Türkçe](README.tr.md) | [Español](README.es.md)
 
 Galaxy의 **초절전 상태 앱** 목록에서 앱을 제거하지 않고도 Google Play 스토어 및 Galaxy Store에서 업데이트를 확인할 수 있습니다. SleepStore는 Vector에서 선택한 스토어에만 대상 앱을 표시하며, Samsung의 백그라운드 제한과 수동으로 사용 중지한 앱의 상태는 그대로 유지합니다.
